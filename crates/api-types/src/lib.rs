@@ -98,6 +98,16 @@ pub struct NewLibrary {
     pub kind: LibraryKind,
 }
 
+/// Rename a library or change its type (its files are then re-sorted).
+#[derive(Debug, Clone, Serialize, Deserialize, TS, Default)]
+#[ts(export)]
+pub struct LibraryUpdate {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<LibraryKind>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -453,6 +463,9 @@ pub struct FsListing {
     pub path: String,
     pub parent: Option<String>,
     pub dirs: Vec<FsEntry>,
+    /// What the folder looks like it holds, from its file names, to preselect
+    /// the type when adding a library. `None`: no media found.
+    pub suggested_kind: Option<LibraryKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, Default)]

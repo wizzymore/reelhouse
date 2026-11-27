@@ -18,6 +18,31 @@
   let newName = $state("");
   let newKind = $state<LibraryKind>("movies");
   let newPath = $state("");
+  /** Type guessed from the chosen folder; applied until the user picks one. */
+  let suggested = $state<LibraryKind | null>(null);
+  let kindTouched = $state(false);
+  $effect(() => {
+    if (suggested && !kindTouched) newKind = suggested;
+  });
+
+  const kinds: [LibraryKind, string][] = [
+    ["movies", "Movies"],
+    ["shows", "TV shows"],
+    ["music", "Music"],
+    ["audiobooks", "Audiobooks"],
+  ];
+
+  async function changeKind(id: number, from: LibraryKind, e: Event) {
+    const select = e.currentTarget as HTMLSelectElement;
+    const kind = select.value as LibraryKind;
+    const label = kinds.find(([k]) => k === kind)?.[1];
+    if (!confirm(`Treat this library as ${label}? Its files are sorted again; watch progress is kept.`)) {
+      select.value = from;
+      return;
+    }
+    await api.updateLibrary(id, { name: null, kind });
+    await refreshLibraries();
+  }
 
   let maxHeight = $state(String(detectCaps().max_height ?? 0));
   const caps = detectCaps();
@@ -43,6 +68,7 @@
       await api.createLibrary({ name: newName || newPath.split(/[\\/]/).pop() || "Library", path: newPath, kind: newKind });
       adding = false;
       newName = "";
+      kindTouched = false;
       await refreshLibraries();
     } catch (err) {
       error = String(err);
@@ -69,16 +95,20 @@
 </script>
 <h1>Settings</h1>
 
-<div class="grid grid-cols-[repeat(auto-fit,minmax(420px,1fr))] items-start gap-5">
+<!-- min-w-0: let cards shrink to their column instead of growing with long names. -->
+<div class="grid grid-cols-[repeat(auto-fit,minmax(min(420px,100%),1fr))] items-start gap-5 *:min-w-0">
   <Card section class="grid gap-3">
     <h2 class="m-0">Libraries</h2>
     {#each live.libraries as lib (lib.id)}
       <div class="flex flex-wrap items-center gap-2.5 border-b border-line py-2">
         <div class="min-w-0">
-          <strong>{lib.name}</strong> <Badge>{lib.kind}</Badge>
+          <strong>{lib.name}</strong>
           <div class="text-sm break-all text-muted">{lib.path} · {lib.item_count} items</div>
         </div>
         <div class="flex-1"></div>
+        <Select title="Library type" value={lib.kind} onchange={(e) => changeKind(lib.id, lib.kind, e)}>
+          {#each kinds as [k, label] (k)}<option value={k}>{label}</option>{/each}
+        </Select>
         <Button onclick={() => api.scanLibrary(lib.id)}>Rescan</Button>
         <Button variant="danger" onclick={() => removeLibrary(lib.id, lib.name)}>Remove</Button>
       </div>
@@ -88,15 +118,15 @@
       <form class="grid gap-2.5" onsubmit={addLibrary}>
         <div class="flex flex-wrap gap-2.5">
           <Input class="flex-1" placeholder="Name (e.g. Movies)" bind:value={newName} />
-          <Select bind:value={newKind}>
-            <option value="movies">Movies</option>
-            <option value="shows">TV shows</option>
-            <option value="music">Music</option>
-            <option value="audiobooks">Audiobooks</option>
+          <Select bind:value={newKind} onchange={() => (kindTouched = true)}>
+            {#each kinds as [k, label] (k)}<option value={k}>{label}</option>{/each}
           </Select>
         </div>
         <p class="text-sm text-muted">Pick a folder on the server machine:</p>
-        <FolderPicker bind:value={newPath} />
+        <FolderPicker bind:value={newPath} bind:suggested />
+        {#if suggested && !kindTouched}
+          <p class="text-sm text-muted">This folder looks like {kinds.find(([k]) => k === suggested)?.[1]}.</p>
+        {/if}
         {#if error}<p class="text-sm text-danger">{error}</p>{/if}
         <div class="flex gap-2.5">
           <Button variant="primary" type="submit" disabled={!newPath}>Add library</Button>

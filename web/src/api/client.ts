@@ -3,6 +3,7 @@ import type { FsListing } from "./gen/FsListing";
 import type { HomeResponse } from "./gen/HomeResponse";
 import type { Job } from "./gen/Job";
 import type { Library } from "./gen/Library";
+import type { LibraryUpdate } from "./gen/LibraryUpdate";
 import type { MediaItem } from "./gen/MediaItem";
 import type { NewLibrary } from "./gen/NewLibrary";
 import type { OptimizeProfile } from "./gen/OptimizeProfile";
@@ -48,6 +49,7 @@ export const api = {
   libraries: () => req<Library[]>("GET", "/api/libraries"),
   createLibrary: (l: NewLibrary) => req<Library>("POST", "/api/libraries", l),
   deleteLibrary: (id: number) => req<void>("DELETE", `/api/libraries/${id}`),
+  updateLibrary: (id: number, u: LibraryUpdate) => req<Library>("PUT", `/api/libraries/${id}`, u),
   scanLibrary: (id: number) => req<void>("POST", `/api/libraries/${id}/scan`),
   libraryItems: (id: number) => req<MediaItem[]>("GET", `/api/libraries/${id}/items`),
   item: (id: number) => req<MediaItem>("GET", `/api/items/${id}`),

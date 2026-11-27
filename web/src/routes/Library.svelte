@@ -65,7 +65,7 @@
   <h1 class="m-0">{lib?.name ?? "Library"}</h1>
   <span class="text-muted"
     >{lib?.kind === "shows"
-      ? `${shows.length} shows`
+      ? `${shows.length} show${shows.length === 1 ? "" : "s"}`
       : lib?.kind === "music"
         ? `${visible.length} songs`
         : lib?.kind === "audiobooks"

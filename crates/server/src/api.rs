@@ -5,8 +5,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use api_types::{
-    FsEntry, FsListing, HomeResponse, Job, Library, MediaItem, NewLibrary, OptimizeRequest,
-    ProgressUpdate, ServerInfo, ServerStatus, SettingsUpdate, TrackPrefs, UpdateStatus,
+    FsEntry, FsListing, HomeResponse, Job, Library, LibraryUpdate, MediaItem, NewLibrary,
+    OptimizeRequest, ProgressUpdate, ServerEvent, ServerInfo, ServerStatus, SettingsUpdate,
+    TrackPrefs, UpdateStatus,
 };
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::StatusCode;
@@ -60,7 +61,10 @@ pub fn router() -> Router<AppState> {
         .route("/home", get(home))
         .route("/search", get(search))
         .route("/libraries", get(libraries).post(create_library))
-        .route("/libraries/{id}", delete(delete_library))
+        .route(
+            "/libraries/{id}",
+            delete(delete_library).put(update_library),
+        )
         .route("/libraries/{id}/scan", post(scan_library))
         .route("/libraries/{id}/items", get(library_items))
         .route("/items/{id}", get(item))
@@ -208,7 +212,15 @@ async fn fs_list(Query(q): Query<FsQuery>) -> ApiResult<Json<FsListing>> {
         })
         .collect();
     dirs.sort_by_key(|d| d.name.to_lowercase());
+    let suggested_kind = {
+        let path = path.clone();
+        tokio::task::spawn_blocking(move || library::scan::suggest_kind(&path))
+            .await
+            .ok()
+            .flatten()
+    };
     Ok(Json(FsListing {
+        suggested_kind,
         parent: path.parent().map(|p| p.display().to_string()),
         path: path.display().to_string(),
         dirs,
@@ -279,6 +291,27 @@ async fn delete_library(State(s): State<AppState>, Path(id): Path<i64>) -> ApiRe
     }
     s.db.delete_library(id)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn update_library(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Json(u): Json<LibraryUpdate>,
+) -> ApiResult<Json<Library>> {
+    let before =
+        s.db.library(id)?
+            .ok_or_else(|| ApiError::not_found("library"))?;
+    let name = u.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    s.db.update_library(id, name, u.kind)?;
+    if u.kind.is_some_and(|k| k != before.kind) {
+        // Sort the files again under the new type.
+        jobs::enqueue_scan(&s, id)?;
+    }
+    s.emit(ServerEvent::LibraryChanged { library_id: id });
+    Ok(Json(
+        s.db.library(id)?
+            .ok_or_else(|| ApiError::not_found("library"))?,
+    ))
 }
 
 async fn scan_library(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult<StatusCode> {

@@ -349,6 +349,33 @@ impl Db {
         Ok(c.last_insert_rowid())
     }
 
+    /// Rename and/or change the type. A new type marks every file as changed,
+    /// so the next scan sorts them again (ids, progress and thumbnails stay).
+    pub fn update_library(
+        &self,
+        id: i64,
+        name: Option<&str>,
+        kind: Option<LibraryKind>,
+    ) -> Result<()> {
+        let c = self.c();
+        if let Some(name) = name {
+            c.execute(
+                "UPDATE libraries SET name = ?2 WHERE id = ?1",
+                params![id, name],
+            )?;
+        }
+        if let Some(kind) = kind {
+            let changed = c.execute(
+                "UPDATE libraries SET kind = ?2 WHERE id = ?1 AND kind != ?2",
+                params![id, kind.as_str()],
+            )?;
+            if changed > 0 {
+                c.execute("UPDATE items SET mtime = 0 WHERE library_id = ?1", [id])?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn delete_library(&self, id: i64) -> Result<()> {
         self.c()
             .execute("DELETE FROM libraries WHERE id = ?1", [id])?;

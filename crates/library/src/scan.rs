@@ -63,6 +63,54 @@ fn walk(root: &Path, music: bool) -> Vec<Found> {
         .collect()
 }
 
+/// Guess a folder's library type from up to a few thousand file names:
+/// audio → music (audiobooks if there are `.m4b` files or the folder is
+/// named like it), video → shows when most
+/// names look like episodes (`S01E02`, `1x02`), else movies.
+pub fn suggest_kind(root: &Path) -> Option<LibraryKind> {
+    let (mut episodes, mut movies, mut audio, mut books) = (0usize, 0usize, 0usize, 0usize);
+    for e in WalkDir::new(root)
+        .max_depth(5)
+        .into_iter()
+        .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .take(5000)
+    {
+        let p = e.path();
+        if media::is_video_path(p) {
+            match parse(p) {
+                Parsed::Episode { .. } => episodes += 1,
+                Parsed::Movie { .. } => movies += 1,
+            }
+        } else if media::is_audio_path(p) {
+            audio += 1;
+            if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("m4b")) {
+                books += 1;
+            }
+        }
+    }
+    let video = episodes + movies;
+    if video == 0 && audio == 0 {
+        None
+    } else if audio > video {
+        // `.m4b` is only used for audiobooks; books in MP3 parts are told
+        // apart by the folder's name.
+        let named_books = root
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().to_lowercase().contains("book"));
+        Some(if books > 0 || named_books {
+            LibraryKind::Audiobooks
+        } else {
+            LibraryKind::Music
+        })
+    } else if episodes * 2 > video {
+        Some(LibraryKind::Shows)
+    } else {
+        Some(LibraryKind::Movies)
+    }
+}
+
 pub fn thumbnail_path(thumbs_dir: &Path, item_id: i64) -> PathBuf {
     thumbs_dir.join(format!("{item_id}.jpg"))
 }

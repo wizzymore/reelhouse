@@ -27,7 +27,8 @@ static YEAR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?P<title>.+?)[\s._\-(\[]+(?P<year>(?:19|20)\d{2})(?:[\s._\-)\]]|$)").unwrap()
 });
 static JUNK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)[\s._\-\[(](?:2160p|1080p|1080i|720p|576p|480p|4k|uhd|hdr10?|dv|bluray|blu-ray|bdrip|brrip|web-?dl|webrip|web|hdtv|dvdrip|remux|x26[45]|h\.?26[45]|hevc|av1|aac|ac3|dts|atmos|truehd|proper|repack|extended|unrated)(?:[\s._\-)\]]|$).*$").unwrap()
+    // At the start too: the part after `S01E02` may begin with the tags.
+    Regex::new(r"(?i)(?:^|[\s._\-\[(])(?:2160p|1080p|1080i|720p|576p|480p|4k|uhd|hdr10?|dv|bluray|blu-ray|bdrip|brrip|web-?dl|webrip|web|hdtv|dvdrip|remux|x26[45]|h\.?26[45]|hevc|av1|aac|ac3|dts|atmos|truehd|proper|repack|extended|unrated)(?:[\s._\-)\]]|$).*$").unwrap()
 });
 static SEASON_DIR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(season|series|staffel|saison)[\s._\-]*\d+$|^s\d{1,2}$").unwrap()
@@ -109,6 +110,28 @@ mod tests {
 
     fn p(s: &str) -> Parsed {
         parse(Path::new(s))
+    }
+
+    #[test]
+    fn episode_with_only_release_tags_has_no_title() {
+        assert_eq!(
+            p("/tv/We.Are.All.Trying.Here.S01E01.1080p.NF.WEB-DL.AAC2.0.H.264-EDITH.mkv"),
+            Parsed::Episode {
+                show: "We Are All Trying Here".into(),
+                season: 1,
+                episode: 1,
+                title: None,
+            }
+        );
+        assert_eq!(
+            p("/tv/Show.S02E03.The.Title.720p.WEB.mkv"),
+            Parsed::Episode {
+                show: "Show".into(),
+                season: 2,
+                episode: 3,
+                title: Some("The Title".into()),
+            }
+        );
     }
 
     #[test]
