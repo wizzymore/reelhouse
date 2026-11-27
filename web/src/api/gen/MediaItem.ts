@@ -3,5 +3,10 @@ import type { MediaInfo } from "./MediaInfo";
 import type { MediaKind } from "./MediaKind";
 import type { OptimizedVersion } from "./OptimizedVersion";
 import type { Progress } from "./Progress";
+import type { TrackPrefs } from "./TrackPrefs";
 
-export type MediaItem = { id: number, library_id: number, kind: MediaKind, title: string, year: number | null, show_title: string | null, season: number | null, episode: number | null, file_name: string, size: number, info: MediaInfo | null, has_thumbnail: boolean, optimized: OptimizedVersion | null, progress: Progress | null, added_at: number, };
+export type MediaItem = { id: number, library_id: number, kind: MediaKind, title: string, year: number | null, show_title: string | null, season: number | null, episode: number | null, file_name: string, size: number, info: MediaInfo | null, has_thumbnail: boolean, optimized: OptimizedVersion | null, progress: Progress | null, 
+/**
+ * Tracks last chosen in the player for this item, if any.
+ */
+track_prefs: TrackPrefs | null, added_at: number, };

@@ -152,6 +152,17 @@ pub struct Progress {
     pub updated_at: i64,
 }
 
+/// The subtitle and audio track last chosen in the player for an item, so
+/// the next playback (on any device) starts with them.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+pub struct TrackPrefs {
+    /// Subtitle track index, `-1` for "off", `null` for "not chosen".
+    pub subtitle: Option<i32>,
+    /// Audio track index, `null` for "not chosen".
+    pub audio_track: Option<u32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct OptimizedVersion {
@@ -181,6 +192,8 @@ pub struct MediaItem {
     pub has_thumbnail: bool,
     pub optimized: Option<OptimizedVersion>,
     pub progress: Option<Progress>,
+    /// Tracks last chosen in the player for this item, if any.
+    pub track_prefs: Option<TrackPrefs>,
     #[ts(type = "number")]
     pub added_at: i64,
 }

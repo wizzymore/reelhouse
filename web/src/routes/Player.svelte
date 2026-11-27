@@ -142,8 +142,20 @@
     else go({ name: "item", id });
   }
 
+  /** Remember the chosen tracks for this video (server-side, so any device). */
+  function saveTracks() {
+    void api.setTracks(id, { subtitle: subIndex ?? -1, audio_track: audioTrack }).catch(() => {});
+  }
+
+  function chooseSubtitle(index: number | null) {
+    subIndex = index;
+    menu = null;
+    saveTracks();
+  }
+
   async function switchAudio(index: number) {
     audioTrack = index;
+    saveTracks();
     menu = null;
     await load(position);
   }
@@ -223,8 +235,14 @@
       item = await api.item(id);
       const resume = item.progress && !item.progress.watched ? item.progress.position_secs : 0;
       const startAt = from ?? (resume > 30 ? resume - 3 : 0);
-      const defSub = item.info?.subtitle_tracks.find((s) => s.text_based && (s.forced || s.default));
-      subIndex = defSub?.index ?? null;
+      // The tracks chosen last time this video was played, else the file's defaults.
+      const prefs = item.track_prefs;
+      const textSubs = item.info?.subtitle_tracks.filter((s) => s.text_based) ?? [];
+      const savedSub = prefs?.subtitle;
+      if (savedSub === -1) subIndex = null;
+      else if (savedSub != null && textSubs.some((s) => s.index === savedSub)) subIndex = savedSub;
+      else subIndex = textSubs.find((s) => s.forced || s.default)?.index ?? null;
+      audioTrack = prefs?.audio_track ?? null;
       await load(Math.max(0, startAt));
     } catch (e) {
       error = String(e);
@@ -348,9 +366,9 @@
         <Button variant="ghost" onclick={() => (menu = menu === "subs" ? null : "subs")}>Subtitles</Button>
         {#if menu === "subs"}
           <Menu>
-            <MenuItem selected={subIndex === null} onclick={() => ((subIndex = null), (menu = null))}>Off</MenuItem>
+            <MenuItem selected={subIndex === null} onclick={() => chooseSubtitle(null)}>Off</MenuItem>
             {#each decision?.subtitles ?? [] as s (s.index)}
-              <MenuItem selected={subIndex === s.index} onclick={() => ((subIndex = s.index), (menu = null))}>{s.label}</MenuItem>
+              <MenuItem selected={subIndex === s.index} onclick={() => chooseSubtitle(s.index)}>{s.label}</MenuItem>
             {/each}
           </Menu>
         {/if}

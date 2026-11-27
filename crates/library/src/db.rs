@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Context, Result};
 use api_types::{
     Job, JobKind, JobStatus, Library, LibraryKind, MediaInfo, MediaItem, MediaKind, NewLibrary,
-    OptimizeProfile, OptimizedVersion, Progress,
+    OptimizeProfile, OptimizedVersion, Progress, TrackPrefs,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS progress (
     position   REAL NOT NULL,
     watched    INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
+);
+
+-- Subtitle / audio track last chosen for an item (subtitle -1 = off).
+CREATE TABLE IF NOT EXISTS track_prefs (
+    item_id     INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    subtitle    INTEGER,
+    audio_track INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS jobs (
@@ -113,8 +120,9 @@ pub struct KnownFile {
 
 const ITEM_COLUMNS: &str = "i.id, i.library_id, i.kind, i.title, i.year, i.show_title, i.season, i.episode, \
     i.path, i.size, i.info, i.has_thumb, i.optimized_profile, i.optimized_size, i.optimized_info, i.added_at, \
-    p.position, p.watched, p.updated_at";
-const ITEM_FROM: &str = "items i LEFT JOIN progress p ON p.item_id = i.id";
+    p.position, p.watched, p.updated_at, t.item_id, t.subtitle, t.audio_track";
+const ITEM_FROM: &str =
+    "items i LEFT JOIN progress p ON p.item_id = i.id LEFT JOIN track_prefs t ON t.item_id = i.id";
 
 fn job_kind(s: &str) -> JobKind {
     if s == "optimize" {
@@ -199,6 +207,13 @@ fn item_from_row(r: &Row) -> rusqlite::Result<MediaItem> {
         optimized,
         progress,
         added_at: r.get(15)?,
+        track_prefs: match r.get::<_, Option<i64>>(19)? {
+            Some(_) => Some(TrackPrefs {
+                subtitle: r.get(20)?,
+                audio_track: r.get(21)?,
+            }),
+            None => None,
+        },
     })
 }
 
@@ -461,6 +476,15 @@ impl Db {
         Ok(())
     }
 
+    pub fn set_track_prefs(&self, id: i64, prefs: &TrackPrefs) -> Result<()> {
+        self.c().execute(
+            "INSERT INTO track_prefs(item_id, subtitle, audio_track) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(item_id) DO UPDATE SET subtitle = excluded.subtitle, audio_track = excluded.audio_track",
+            params![id, prefs.subtitle, prefs.audio_track],
+        )?;
+        Ok(())
+    }
+
     // ---- jobs ----
 
     pub fn create_job(
@@ -566,6 +590,15 @@ mod tests {
         assert_eq!(item.file_name, "a.mkv");
         assert_eq!(item.progress.unwrap().position_secs, 120.0);
         assert_eq!(db.continue_watching(10).unwrap().len(), 1);
+
+        assert_eq!(db.item(id).unwrap().unwrap().track_prefs, None);
+        let prefs = TrackPrefs {
+            subtitle: Some(-1),
+            audio_track: Some(1),
+        };
+        db.set_track_prefs(id, &prefs).unwrap();
+        db.set_track_prefs(id, &prefs).unwrap(); // upsert
+        assert_eq!(db.item(id).unwrap().unwrap().track_prefs, Some(prefs));
         assert_eq!(db.libraries().unwrap()[0].item_count, 1);
 
         let job = db

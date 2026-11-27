@@ -10,6 +10,7 @@ import type { PlaybackDecision } from "./gen/PlaybackDecision";
 import type { PlaybackRequest } from "./gen/PlaybackRequest";
 import type { ProgressUpdate } from "./gen/ProgressUpdate";
 import type { SeekPoint } from "./gen/SeekPoint";
+import type { TrackPrefs } from "./gen/TrackPrefs";
 import type { ServerEvent } from "./gen/ServerEvent";
 import type { ServerStatus } from "./gen/ServerStatus";
 import type { SettingsUpdate } from "./gen/SettingsUpdate";
@@ -52,6 +53,7 @@ export const api = {
   playback: (id: number, r: PlaybackRequest) =>
     req<PlaybackDecision>("POST", `/api/items/${id}/playback`, r),
   seekPoint: (id: number, t: number) => req<SeekPoint>("GET", `/api/items/${id}/seek?t=${t}`),
+  setTracks: (id: number, t: TrackPrefs) => req<void>("PUT", `/api/items/${id}/tracks`, t),
   progress: (id: number, p: ProgressUpdate) => req<void>("PUT", `/api/items/${id}/progress`, p),
   optimize: (id: number, profile?: OptimizeProfile) =>
     req<Job>("POST", `/api/items/${id}/optimize`, { profile: profile ?? null }),

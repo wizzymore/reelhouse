@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use api_types::{
     FsEntry, FsListing, HomeResponse, Job, Library, MediaItem, NewLibrary, OptimizeRequest,
-    ProgressUpdate, ServerInfo, ServerStatus, SettingsUpdate,
+    ProgressUpdate, ServerInfo, ServerStatus, SettingsUpdate, TrackPrefs,
 };
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::StatusCode;
@@ -74,6 +74,7 @@ pub fn router() -> Router<AppState> {
         .route("/hls/{sid}/{file}", get(hls::serve))
         .route("/items/{id}/subtitles/{index}", get(stream::subtitles))
         .route("/items/{id}/progress", put(set_progress))
+        .route("/items/{id}/tracks", put(set_track_prefs))
         .route("/items/{id}/optimize", post(optimize_item))
         .route("/items/{id}/optimized", delete(delete_optimized))
         .route("/admin/shutdown", post(admin_shutdown))
@@ -271,6 +272,22 @@ async fn set_progress(
         p.position_secs.max(0.0)
     };
     s.db.set_progress(id, position, watched)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Remember the subtitle / audio track chosen in the player.
+async fn set_track_prefs(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Json(p): Json<TrackPrefs>,
+) -> ApiResult<StatusCode> {
+    s.db.item(id)?.ok_or_else(|| ApiError::not_found("item"))?;
+    if p.subtitle.is_some_and(|i| i < -1) {
+        return Err(ApiError::bad_request(
+            "subtitle must be a track index or -1 (off)",
+        ));
+    }
+    s.db.set_track_prefs(id, &p)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
