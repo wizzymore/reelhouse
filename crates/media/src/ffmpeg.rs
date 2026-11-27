@@ -144,11 +144,14 @@ pub const HLS_SEGMENT_SECS: u32 = 4;
 /// Live remux/transcode. `start` seeks the input.
 ///
 /// `keyframe` is where copied video really begins when seeking to `start`
-/// ([`crate::probe::copy_stream_start`]). When given, the audio is read from a
-/// second input seeked to that keyframe, so both tracks begin at the same
-/// source time and the stream's time 0 is exactly `keyframe`. (Otherwise the
-/// video would begin seconds before the audio, and fragmented MP4 starts each
-/// track at 0 regardless, putting them out of sync.)
+/// ([`crate::probe::copy_stream_start`]: the keyframe's decode time). When
+/// the video is copied, the input is seeked to that keyframe instead, and
+/// `-copypriorss 0` drops the packets ffmpeg reads before it. The demuxer
+/// lands on the index entry at or before the seek point, which in a Matroska
+/// file can be seconds earlier; without dropping, those audio packets were
+/// copied too, so the audio began before the keyframe while the player and
+/// the subtitles took the keyframe as time 0. Now every track's time 0 is
+/// exactly `keyframe`: the video starts on it, the audio within a frame.
 pub fn stream_args(
     input: &Path,
     start: f64,
@@ -162,36 +165,27 @@ pub fn stream_args(
         .to_vec();
     let hls = matches!(output, StreamOutput::Hls { .. });
     let copy_seek = !plan.audio_only && plan.video == StreamAction::Copy && start > 0.0;
-    let audio_input = match keyframe {
-        Some(_) if copy_seek && plan.audio.is_some() => 1,
-        _ => 0,
+    // Copied video can only begin on a keyframe: seek right to it.
+    let seek = match keyframe {
+        Some(k) if copy_seek => k,
+        _ => start,
     };
-    if copy_seek {
-        // Keep source timestamps (re-based below), so the two inputs line up.
-        a.push(s("-copyts"));
+    a.extend(pre_input_args(&plan.video));
+    if hls {
+        // Segments go to disk instead of a socket, so nothing slows ffmpeg
+        // down: cap it at 2x realtime after a 30 s head start, so a stopped
+        // or seeked-away session doesn't remux the whole film.
+        a.extend(["-readrate", "2", "-readrate_initial_burst", "30"].map(s));
     }
-    let add_input = |a: &mut Vec<String>, seek: f64| {
-        a.extend(pre_input_args(&plan.video));
-        if hls {
-            // Segments go to disk instead of a socket, so nothing slows ffmpeg
-            // down: cap it at 2x realtime after a 30 s head start, so a stopped
-            // or seeked-away session doesn't remux the whole film.
-            a.extend(["-readrate", "2", "-readrate_initial_burst", "30"].map(s));
-        }
-        if seek > 0.0 {
-            a.extend([s("-ss"), format!("{seek:.3}")]);
-        }
-        a.extend([s("-i"), path_arg(input)]);
-    };
-    add_input(&mut a, start);
-    if audio_input == 1 {
-        add_input(&mut a, keyframe.unwrap_or(start));
+    if seek > 0.0 {
+        a.extend([s("-ss"), format!("{seek:.3}")]);
     }
+    a.extend([s("-i"), path_arg(input)]);
     if !plan.audio_only {
         a.extend(["-map", "0:v:0"].map(s));
     }
     if plan.audio.is_some() {
-        a.extend([s("-map"), format!("{audio_input}:a:{}", plan.audio_track)]);
+        a.extend([s("-map"), format!("0:a:{}", plan.audio_track)]);
     }
     a.extend(["-sn", "-dn", "-map_chapters", "-1"].map(s));
 
@@ -202,8 +196,8 @@ pub fn stream_args(
         StreamAction::Copy => {
             a.extend(["-c:v", "copy"].map(s));
             if copy_seek {
-                // Re-base the copied timestamps so the keyframe is time 0.
-                a.extend(["-avoid_negative_ts", "make_zero"].map(s));
+                // Drop what the demuxer read before the seek point (see above).
+                a.extend(["-copypriorss", "0"].map(s));
             }
             if plan.video_codec == "hevc" && plan.container == "mp4" {
                 a.extend(["-tag:v", "hvc1"].map(s));
@@ -573,11 +567,11 @@ mod tests {
             StreamOutput::Pipe,
         )
         .join(" ");
-        // Video seeks to the requested time, audio to the keyframe it lands on.
-        assert!(a.contains(
-            "-copyts -ss 61.500 -i /m/x.mkv -ss 59.625 -i /m/x.mkv -map 0:v:0 -map 1:a:0"
-        ));
-        assert!(a.contains("-c:v copy -avoid_negative_ts make_zero -tag:v hvc1"));
+        // One input, seeked to the keyframe the copied video starts on, and
+        // nothing from before it, so that keyframe is time 0 for every track.
+        assert!(a.contains("-ss 59.625 -i /m/x.mkv -map 0:v:0 -map 0:a:0"));
+        assert!(!a.contains("-copyts"));
+        assert!(a.contains("-c:v copy -copypriorss 0 -tag:v hvc1"));
         assert!(a.contains("-c:a aac -b:a 384k -ac 6"));
         assert!(a.ends_with("frag_keyframe+empty_moov+default_base_moof+delay_moov pipe:1"));
         assert!(!a.contains("-readrate"));
