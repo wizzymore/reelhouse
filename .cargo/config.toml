@@ -1,3 +1,8 @@
 [env]
 # Where `cargo test -p api-types` writes the generated TypeScript types.
 TS_RS_EXPORT_DIR = { value = "web/src/api/gen", relative = true }
+
+# Link the C runtime statically on Windows, so the .exe runs on PCs without
+# the Visual C++ Redistributable installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -83,9 +83,25 @@ enum OnOff {
 /// with a minimal PATH that usually lacks where ffmpeg is installed (e.g.
 /// Homebrew's /opt/homebrew/bin). Add the usual locations so ffmpeg is found
 /// no matter how the server was started.
+///
+/// Packaged builds ship ffmpeg/ffprobe next to the server binary; that copy
+/// goes first, so the server behaves the same on every machine.
 fn extend_path_for_ffmpeg() {
     let current = std::env::var_os("PATH").unwrap_or_default();
     let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(&current).collect();
+    let exe_name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+        .filter(|d| d.join(exe_name).is_file())
+    {
+        dirs.retain(|d| d != &dir);
+        dirs.insert(0, dir);
+    }
     let mut extra = vec![
         "/opt/homebrew/bin",
         "/usr/local/bin",
@@ -99,14 +115,14 @@ fn extend_path_for_ffmpeg() {
     if let Some(home) = directories::UserDirs::new().map(|u| u.home_dir().to_path_buf()) {
         extra.push(home.join(".local/bin"));
     }
-    let mut changed = false;
     for d in extra {
         if d.is_dir() && !dirs.contains(&d) {
             dirs.push(d);
-            changed = true;
         }
     }
-    if changed && let Ok(path) = std::env::join_paths(dirs) {
+    if let Ok(path) = std::env::join_paths(dirs)
+        && path != current
+    {
         // SAFETY: called first thing in main, before any other thread exists.
         unsafe { std::env::set_var("PATH", path) };
     }

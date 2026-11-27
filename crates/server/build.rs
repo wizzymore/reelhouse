@@ -10,10 +10,13 @@ use std::process::Command;
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    // Two levels up from crates/server. (Not canonicalize(): on Windows that
+    // yields `\\?\C:\…` paths, which Node tools reject.)
     let root = manifest
-        .join("../..")
-        .canonicalize()
-        .expect("workspace root");
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf();
     let web = root.join("web");
 
     println!("cargo::rerun-if-env-changed=REELHOUSE_SKIP_WEB_BUILD");
@@ -40,14 +43,14 @@ fn main() {
 
     if !web.join("node_modules").is_dir() {
         run(
-            Command::new("pnpm")
+            pnpm()
                 .args(["install", "--frozen-lockfile"])
                 .current_dir(&root),
             "pnpm install",
         );
     }
     run(
-        Command::new("pnpm")
+        pnpm()
             .args([
                 "exec",
                 "vp",
@@ -61,6 +64,18 @@ fn main() {
             .current_dir(&web),
         "vp build",
     );
+}
+
+/// `pnpm`. On Windows it is a `pnpm.cmd` script, which `Command` only finds
+/// through the shell.
+fn pnpm() -> Command {
+    if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "pnpm"]);
+        c
+    } else {
+        Command::new("pnpm")
+    }
 }
 
 /// `target/<profile>` (or `target/<triple>/<profile>`): the directory the

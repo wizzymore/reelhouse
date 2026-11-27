@@ -4,33 +4,110 @@
 # and it lives in the menu bar. Optional: the plain `reelhouse-server` binary
 # keeps working as before.
 #
-#   scripts/bundle-macos-server.sh          # -> target/release/bundle/Reelhouse Server.app
-#   scripts/bundle-macos-server.sh --dmg    # also Reelhouse-Server-<version>.dmg
+#   scripts/bundle-macos-server.sh [options]
+#     --dmg                          also build a .dmg with an Applications shortcut
+#     --with-ffmpeg                  bundle static ffmpeg + ffprobe (no Homebrew needed)
+#     --target aarch64-apple-darwin  Apple Silicon build   } default: this Mac's
+#     --target x86_64-apple-darwin   Intel build           } architecture
+#     --universal                    both in one binary (with --with-ffmpeg: ~270 MB)
 #
-# Signing: ad-hoc by default (runs on this Mac; other Macs need to right-click
-# > Open the first time). Set SIGN_IDENTITY="Developer ID Application: …" to
-# sign with your certificate (then notarize the .dmg with `xcrun notarytool`).
+# Output in target/release/bundle/: "Reelhouse Server.app", the .dmg, and the
+# plain server (binary + web/ [+ ffmpeg]) in cli/.
+#
+# Signing: ad-hoc by default (other Macs need right-click > Open the first
+# time). Set SIGN_IDENTITY="Developer ID Application: …" to sign with your
+# certificate (then notarize the .dmg with `xcrun notarytool`).
 set -euo pipefail
 
 [[ "$(uname)" == "Darwin" ]] || { echo "macOS only" >&2; exit 1; }
 cd "$(dirname "$0")/.."
 
 make_dmg=false
-[[ "${1:-}" == "--dmg" ]] && make_dmg=true
+with_ffmpeg=false
+target=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dmg) make_dmg=true ;;
+    --with-ffmpeg) with_ffmpeg=true ;;
+    --universal) target=universal ;;
+    --target) target=${2:?--target needs a value}; shift ;;
+    *) echo "unknown option: $1" >&2; exit 1 ;;
+  esac
+  shift
+done
 
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
 out=target/release/bundle
 app="$out/Reelhouse Server.app"
+mkdir -p "$out"
 
-echo "Building reelhouse-server $version (release)…"
-cargo build --release -p reelhouse-server
+# ffmpeg architecture names for a Rust target.
+ff_arch() { [[ "$1" == aarch64-* ]] && echo arm64 || echo amd64; }
+
+case "$target" in
+  universal)
+    echo "Building reelhouse-server $version (release, universal)…"
+    for t in aarch64-apple-darwin x86_64-apple-darwin; do
+      cargo build --release -p reelhouse-server --target "$t"
+    done
+    bin="$out/reelhouse-server-universal"
+    lipo -create -output "$bin" \
+      target/aarch64-apple-darwin/release/reelhouse-server \
+      target/x86_64-apple-darwin/release/reelhouse-server
+    web=target/aarch64-apple-darwin/release/web
+    arch_label=universal
+    ;;
+  "")
+    echo "Building reelhouse-server $version (release)…"
+    cargo build --release -p reelhouse-server
+    bin=target/release/reelhouse-server
+    web=target/release/web
+    arch_label=$(uname -m | sed 's/x86_64/intel/')
+    ;;
+  *)
+    echo "Building reelhouse-server $version (release, $target)…"
+    cargo build --release -p reelhouse-server --target "$target"
+    bin="target/$target/release/reelhouse-server"
+    web="target/$target/release/web"
+    arch_label=$([[ "$target" == aarch64-* ]] && echo arm64 || echo intel)
+    ;;
+esac
+
+# Static ffmpeg + ffprobe matching the binary's architecture(s).
+ffdir=""
+if $with_ffmpeg; then
+  ffdir="$out/ffmpeg-$arch_label"
+  rm -rf "$ffdir"
+  if [[ "$target" == universal ]]; then
+    scripts/fetch-ffmpeg-macos.sh arm64 "$ffdir/arm64"
+    scripts/fetch-ffmpeg-macos.sh amd64 "$ffdir/amd64"
+    for tool in ffmpeg ffprobe; do
+      lipo -create -output "$ffdir/$tool" "$ffdir/arm64/$tool" "$ffdir/amd64/$tool"
+    done
+    rm -rf "$ffdir/arm64" "$ffdir/amd64"
+  else
+    host_or_target=${target:-$(uname -m | sed 's/arm64/aarch64/')}
+    scripts/fetch-ffmpeg-macos.sh "$(ff_arch "$host_or_target")" "$ffdir"
+  fi
+fi
+
+# Copy the server (and ffmpeg) into a folder: binaries side by side, where
+# the server looks for ffmpeg first.
+put_binaries() {
+  local dir=$1
+  cp "$bin" "$dir/reelhouse-server"
+  if [[ -n "$ffdir" ]]; then
+    cp "$ffdir/ffmpeg" "$ffdir/ffprobe" "$dir/"
+  fi
+}
 
 echo "Assembling $app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/reelhouse-server "$app/Contents/MacOS/reelhouse-server"
-cp -R target/release/web "$app/Contents/Resources/web"
+put_binaries "$app/Contents/MacOS"
+cp -R "$web" "$app/Contents/Resources/web"
 cp client/src-tauri/icons/icon.icns "$app/Contents/Resources/AppIcon.icns"
+[[ -n "$ffdir" ]] && cp licenses/FFMPEG.md "$app/Contents/Resources/FFMPEG-LICENSE.md"
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -67,8 +144,19 @@ else
 fi
 codesign --verify --deep --strict "$app"
 
+# The plain server too (for `reelhouse-server` from a terminal).
+rm -rf "$out/cli"
+mkdir -p "$out/cli"
+put_binaries "$out/cli"
+cp -R "$web" "$out/cli/web"
+[[ -n "$ffdir" ]] && cp licenses/FFMPEG.md "$out/cli/FFMPEG-LICENSE.md"
+for b in "$out"/cli/reelhouse-server "$out"/cli/ff*; do
+  [[ -f "$b" && -x "$b" ]] && codesign --force --sign "${SIGN_IDENTITY:--}" "$b"
+done
+
+dmg=""
 if $make_dmg; then
-  dmg="$out/Reelhouse-Server-$version.dmg"
+  dmg="$out/Reelhouse-Server-$version-macos-$arch_label.dmg"
   staging=$(mktemp -d)
   trap 'rm -rf "$staging"' EXIT
   cp -R "$app" "$staging/"
@@ -76,13 +164,13 @@ if $make_dmg; then
   rm -f "$dmg"
   hdiutil create -quiet -volname "Reelhouse Server" -srcfolder "$staging" -ov -format UDZO "$dmg"
   [[ -n "${SIGN_IDENTITY:-}" ]] && codesign --force --sign "$SIGN_IDENTITY" "$dmg"
-  echo "Disk image: $dmg"
 fi
 
-cat <<EOF
-
-Done: $app
-Install: drag it to /Applications (or open the .dmg and drag it onto Applications), then open it.
-It appears in the menu bar. The first launch turns on Start at Login (toggle it in the menu).
-Requires ffmpeg on the Mac (brew install ffmpeg).
-EOF
+echo
+echo "Done ($arch_label${ffdir:+, ffmpeg bundled}): $app"
+[[ -n "$dmg" ]] && echo "Disk image: $dmg"
+echo "Plain server: $out/cli"
+echo "Install: drag it to /Applications (or open the .dmg and drag it onto Applications), then open it."
+echo "It appears in the menu bar. The first launch turns on Start at Login (toggle it in the menu)."
+[[ -z "$ffdir" ]] && echo "ffmpeg is not bundled: install it (brew install ffmpeg) or rebuild with --with-ffmpeg."
+exit 0

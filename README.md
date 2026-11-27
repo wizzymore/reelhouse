@@ -38,7 +38,8 @@ The UI is identical everywhere. `web/src/platform.ts` is the only place that kno
 ## Requirements
 
 - Rust 1.95+, Node 20+ and pnpm
-- **ffmpeg and ffprobe** on the server's `PATH` (`brew install ffmpeg`, `apt install ffmpeg`, …)
+- **ffmpeg and ffprobe** on the server's `PATH` (`brew install ffmpeg`, `apt install ffmpeg`, …) when running
+  from source. Packaged builds (below) include them.
 - For the desktop app on Linux: the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#linux)
   (WebKitGTK 4.1 dev packages) to build, and the GStreamer plugins below to play video.
 
@@ -74,15 +75,38 @@ pnpm server:restart     # cargo build --release, then `reelhouse-server restart`
 
 ```sh
 pnpm server:bundle      # target/release/bundle/Reelhouse Server.app
-pnpm server:dmg         # …plus Reelhouse-Server-<version>.dmg with an Applications shortcut
+pnpm server:dmg         # …plus a .dmg with an Applications shortcut
+scripts/bundle-macos-server.sh --with-ffmpeg --dmg   # self-contained: bundles static ffmpeg + ffprobe
 ```
+
+More options: `--target aarch64-apple-darwin|x86_64-apple-darwin`, `--universal` (see the script's header).
 
 Drag **Reelhouse Server.app** to Applications and open it: it starts the server in the menu bar (no Dock icon,
 no terminal) and, on first launch, turns on start at login. Opening it again while it runs opens the web UI. The
-bundle carries the web UI and the Local Network permission text; ffmpeg still comes from the system
-(`brew install ffmpeg`). It is ad-hoc signed, so on other Macs the first open needs right-click → Open; set
+bundle carries the web UI and the Local Network permission text; with `--with-ffmpeg` it also carries ffmpeg
+(otherwise it uses the system's, e.g. `brew install ffmpeg`). The server always prefers an ffmpeg sitting next
+to its own binary. It is ad-hoc signed, so on other Macs the first open needs right-click → Open; set
 `SIGN_IDENTITY="Developer ID Application: …"` to sign it properly (then notarize the .dmg). The CLI commands
 above work on the bundled binary too: `"/Applications/Reelhouse Server.app/Contents/MacOS/reelhouse-server" status`.
+
+### Release packages (GitHub Actions)
+
+`.github/workflows/package.yml` builds installable packages for **macOS and Windows** (Linux later). Run it from
+the Actions tab (**Package → Run workflow**) to get them as run artifacts, or push a tag (`git tag v0.2.0 && git
+push origin v0.2.0`) to also get a **draft GitHub Release** with all of them:
+
+| Package                                                      | Contents                                                     |
+| ------------------------------------------------------------ | ------------------------------------------------------------ |
+| `Reelhouse-Server-<v>-macos-arm64.dmg` / `-intel.dmg`        | Reelhouse Server.app with ffmpeg + ffprobe                   |
+| `reelhouse-server-<v>-macos-arm64.tar.gz` / `-intel.tar.gz`  | CLI server, web UI, ffmpeg + ffprobe                         |
+| `reelhouse-server-<v>-windows-x64.zip`                       | `reelhouse-server.exe`, web UI, `ffmpeg.exe` + `ffprobe.exe` |
+| `Reelhouse_<v>-macos-universal.dmg`                          | Desktop app (Apple Silicon + Intel)                          |
+| `Reelhouse_<v>_x64_en-US.msi`, `Reelhouse_<v>_x64-setup.exe` | Desktop app installers for Windows                           |
+
+The server packages need nothing else installed. Windows binaries link the C runtime statically (no Visual C++
+Redistributable needed); the Windows desktop installer sets up WebView2 if missing. HEVC playback in the Windows
+app needs Microsoft's HEVC Video Extensions. The bundled ffmpeg builds are GPL; see `licenses/FFMPEG.md` (shipped
+in the packages too). Nothing is code-signed yet.
 
 The server's build script builds the web UI (running `pnpm install` first if needed) and puts it in
 `target/<profile>/web`, next to the binary, which is where the server serves it from. To ship the server, copy the
