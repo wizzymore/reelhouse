@@ -25,6 +25,8 @@ pub struct Inner {
     pub jobs: Jobs,
     pub watcher: Watcher,
     pub hls: HlsSessions,
+    /// Cancelled to stop the server (tray "Quit", `reelhouse-server stop`).
+    pub shutdown: tokio_util::sync::CancellationToken,
 }
 
 impl std::ops::Deref for AppState {

@@ -1,205 +1,291 @@
 //! Reelhouse media server.
+//!
+//! `reelhouse-server` starts the server in the background with a tray icon
+//! and returns, like Plex Media Server. `reelhouse-server run` keeps it in the
+//! terminal instead, without a tray or a login item.
 
 mod api;
+mod autostart;
 mod hls;
+mod instance;
 mod jobs;
+mod server;
 mod state;
 mod stream;
+mod tray;
 mod watch;
 
-use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
-use api_types::{DEFAULT_HTTP_PORT, ServerInfo};
-use axum::Router;
-use clap::Parser;
-use library::Db;
-use tokio::sync::broadcast;
-use tower_http::cors::CorsLayer;
-use tower_http::services::{ServeDir, ServeFile};
-use tower_http::trace::TraceLayer;
+use clap::{Parser, Subcommand, ValueEnum};
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
-use crate::state::{AppState, Inner};
+use crate::server::ServerOptions;
 
 #[derive(Parser, Debug)]
-#[command(version, about = "Reelhouse: a local-network media server")]
-struct Args {
-    /// HTTP port. Clients find the server via mDNS, so users never type it.
-    #[arg(long, env = "REELHOUSE_PORT", default_value_t = DEFAULT_HTTP_PORT)]
-    port: u16,
-
-    /// Name shown to clients (defaults to the machine's host name).
-    #[arg(long, env = "REELHOUSE_NAME")]
-    name: Option<String>,
-
-    /// Where the database, thumbnails and optimized files live.
-    #[arg(long, env = "REELHOUSE_DATA_DIR")]
-    data_dir: Option<PathBuf>,
-
-    /// Serve the web UI from this folder instead of the `web/` folder the
-    /// build places next to the binary.
-    #[arg(long, env = "REELHOUSE_WEB_DIR")]
-    web_dir: Option<PathBuf>,
-
-    /// Hardware encoding: auto, none, videotoolbox, nvenc, qsv, vaapi.
-    #[arg(long, env = "REELHOUSE_HWACCEL", default_value = "auto")]
-    hwaccel: String,
-
-    /// Don't announce on the LAN (mDNS + UDP discovery).
-    #[arg(long)]
-    no_discovery: bool,
+#[command(
+    version,
+    about = "Reelhouse: a local-network media server",
+    long_about = "Reelhouse: a local-network media server.\n\n\
+        Without a command it starts in the background with a menu bar / tray icon (Open, Start at Login, \
+        Quit) and returns, so the terminal can be closed. The first start also turns on start-at-login. \
+        Use `run` to keep it in this terminal instead."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[command(flatten)]
+    opts: ServerOptions,
 }
 
-fn default_data_dir() -> PathBuf {
-    directories::ProjectDirs::from("", "", "reelhouse")
-        .map(|d| d.data_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("reelhouse-data"))
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Start in the background with a tray icon, then return (the default).
+    Start {
+        /// Don't turn on start-at-login on the first start.
+        #[arg(long)]
+        no_autostart: bool,
+    },
+    /// Run in this terminal until Ctrl+C: no tray icon, no start-at-login.
+    Run,
+    /// Stop the background server.
+    Stop,
+    /// Show whether the server is running.
+    Status,
+    /// Show, or turn on/off, starting the background server at login.
+    Autostart {
+        #[arg(value_enum)]
+        state: Option<OnOff>,
+    },
+    /// The background process itself (started by `start` and at login).
+    #[command(hide = true)]
+    Daemon,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,tower_http=warn".into()),
-        )
-        .init();
-    let args = Args::parse();
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum OnOff {
+    On,
+    Off,
+}
 
-    let data_dir = args.data_dir.clone().unwrap_or_else(default_data_dir);
-    let thumbs_dir = data_dir.join("thumbnails");
-    let optimized_dir = data_dir.join("optimized");
-    for d in [&data_dir, &thumbs_dir, &optimized_dir] {
-        std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
+/// Login items (launchd, the Windows Run key, XDG autostart) start programs
+/// with a minimal PATH that usually lacks where ffmpeg is installed (e.g.
+/// Homebrew's /opt/homebrew/bin). Add the usual locations so ffmpeg is found
+/// no matter how the server was started.
+fn extend_path_for_ffmpeg() {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(&current).collect();
+    let mut extra = vec![
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/opt/local/bin",
+        "/usr/bin",
+        "/snap/bin",
+    ]
+    .into_iter()
+    .map(std::path::PathBuf::from)
+    .collect::<Vec<_>>();
+    if let Some(home) = directories::UserDirs::new().map(|u| u.home_dir().to_path_buf()) {
+        extra.push(home.join(".local/bin"));
     }
-    let db = Db::open(&data_dir.join("reelhouse.db"))?;
-
-    let id = match db.setting("server_id")? {
-        Some(id) => id,
-        None => {
-            let id = uuid::Uuid::new_v4().to_string();
-            db.set_setting("server_id", &id)?;
-            id
+    let mut changed = false;
+    for d in extra {
+        if d.is_dir() && !dirs.contains(&d) {
+            dirs.push(d);
+            changed = true;
         }
-    };
-    let host = hostname::get()
-        .map(|h| h.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "reelhouse".into());
-    let name = match (args.name.clone(), db.setting("server_name")?) {
-        (Some(n), _) => n,
-        (None, Some(n)) => n,
-        (None, None) => host.trim_end_matches(".local").to_string(),
-    };
-    let info = ServerInfo {
-        id,
-        name,
-        version: env!("CARGO_PKG_VERSION").into(),
-        hostname: host,
-        port: args.port,
-    };
-
-    let (encoders, ffmpeg_version) = tokio::join!(
-        media::Encoders::detect(&args.hwaccel),
-        media::hw::ffmpeg_version()
-    );
-    if ffmpeg_version.is_none() {
-        tracing::warn!("ffmpeg/ffprobe not found on PATH: install ffmpeg to scan and play media");
     }
-
-    let (events, _) = broadcast::channel(256);
-    let state = AppState(Arc::new(Inner {
-        db,
-        info: RwLock::new(info.clone()),
-        encoders,
-        ffmpeg_version,
-        data_dir: data_dir.clone(),
-        thumbs_dir,
-        optimized_dir,
-        events,
-        jobs: jobs::Jobs::new(),
-        watcher: watch::Watcher::new(),
-        hls: hls::HlsSessions::new(data_dir.join("hls"))?,
-    }));
-
-    jobs::start(state.clone());
-    hls::HlsSessions::start_reaper(state.clone());
-    state.watcher.start(state.clone());
-    for lib in state.db.libraries()? {
-        state.watcher.watch(lib.id, Path::new(&lib.path));
-        // Catch up on changes made while the server was off.
-        jobs::enqueue_scan(&state, lib.id)?;
+    if changed && let Ok(path) = std::env::join_paths(dirs) {
+        // SAFETY: called first thing in main, before any other thread exists.
+        unsafe { std::env::set_var("PATH", path) };
     }
+}
 
-    let mut app = Router::new()
-        .nest("/api", api::router())
-        .with_state(state.clone());
-    // The build script puts the UI in `web/` next to the binary.
-    let web_dir = args.web_dir.clone().or_else(|| {
-        std::env::current_exe()
-            .ok()?
-            .parent()
-            .map(|p| p.join("web"))
-    });
-    match web_dir.filter(|d| d.join("index.html").is_file()) {
-        Some(dir) => {
-            tracing::info!("serving web UI from {}", dir.display());
-            let index = dir.join("index.html");
-            app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
+fn main() -> Result<()> {
+    extend_path_for_ffmpeg();
+    let cli = Cli::parse();
+    let opts = cli.opts;
+    match cli.command.unwrap_or(Command::Start {
+        no_autostart: false,
+    }) {
+        Command::Start { no_autostart } => start(&opts, no_autostart),
+        Command::Run => {
+            init_logging(None);
+            if let Some((port, _)) = instance::running(&opts) {
+                anyhow::bail!(
+                    "Reelhouse is already running in the background on port {port}; stop it with `reelhouse-server stop`"
+                );
+            }
+            runtime()?.block_on(server::serve(opts, CancellationToken::new(), |_| {}))
         }
-        None => tracing::warn!(
-            "web UI not found next to the binary (was it built with REELHOUSE_SKIP_WEB_BUILD?); pass --web-dir to serve one"
-        ),
-    }
-    let app = app
-        // LAN-only server: the Tauri client's origin (http://tauri.localhost)
-        // and browsers on any machine on the network may call the API.
-        .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http());
-
-    let _announcer = if args.no_discovery {
-        None
-    } else {
-        let a = discovery::Announcer::start(&info)
-            .map_err(|e| tracing::warn!("LAN discovery disabled: {e:#}"))
-            .ok();
-        if a.is_some() {
-            let host = discovery::mdns_host(&info.id);
-            tracing::info!(
-                "browsers on the LAN can open http://{}:{}",
-                host.trim_end_matches('.'),
-                args.port
+        Command::Stop => match instance::running(&opts) {
+            Some((port, _)) => {
+                instance::stop(port)?;
+                println!("Reelhouse stopped.");
+                Ok(())
+            }
+            None => {
+                println!("Reelhouse is not running.");
+                Ok(())
+            }
+        },
+        Command::Status => {
+            match instance::running(&opts) {
+                Some((port, info)) => {
+                    println!(
+                        "Reelhouse \"{}\" is running: http://localhost:{port}",
+                        info.name
+                    )
+                }
+                None => println!("Reelhouse is not running."),
+            }
+            println!(
+                "Start at login: {}",
+                if autostart::is_enabled() { "on" } else { "off" }
             );
+            println!("Log: {}", instance::log_path(&opts.data_dir()).display());
+            Ok(())
         }
-        a
-    };
+        Command::Autostart { state } => {
+            if let Some(s) = state {
+                autostart::set(matches!(s, OnOff::On), &opts.to_args())?;
+                mark_autostart_configured(&opts);
+            }
+            println!(
+                "Start at login: {}",
+                if autostart::is_enabled() { "on" } else { "off" }
+            );
+            Ok(())
+        }
+        Command::Daemon => daemon(opts),
+    }
+}
 
-    let addr = SocketAddr::from((Ipv4Addr::UNSPECIFIED, args.port));
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("binding {addr}"))?;
-    tracing::info!(name = %info.name, id = %info.id, data = %data_dir.display(), "listening on http://{addr}");
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
-    // Stop live transcodes now rather than leaving ffmpeg running.
-    state.hls.stop_all().await;
-    tracing::info!("stopped");
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("starting the async runtime")
+}
+
+/// Logs go to the terminal, or to `file` for the background process.
+fn init_logging(file: Option<&std::path::Path>) {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,tower_http=warn".into());
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    let opened = file.and_then(|p| {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .ok()
+    });
+    match opened {
+        Some(f) => builder
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(f))
+            .init(),
+        None => builder.init(),
+    }
+}
+
+/// Marker so start-at-login is only switched on automatically once: after
+/// that, the user's choice (tray or `autostart off`) sticks.
+fn autostart_marker(opts: &ServerOptions) -> std::path::PathBuf {
+    opts.data_dir().join("autostart-configured")
+}
+
+fn mark_autostart_configured(opts: &ServerOptions) {
+    let _ = std::fs::create_dir_all(opts.data_dir());
+    let _ = std::fs::write(autostart_marker(opts), b"");
+}
+
+fn start(opts: &ServerOptions, no_autostart: bool) -> Result<()> {
+    let (port, info) = match instance::running(opts) {
+        Some(found) => {
+            println!("Reelhouse is already running.");
+            found
+        }
+        None => {
+            std::fs::create_dir_all(opts.data_dir())?;
+            print!("Starting Reelhouse in the background… ");
+            let found = instance::spawn_background(opts)?;
+            println!("done.");
+            found
+        }
+    };
+    println!("  Server: {}", info.name);
+    println!("  Open:   http://localhost:{port}");
+
+    if !no_autostart && !autostart_marker(opts).exists() {
+        match autostart::set(true, &opts.to_args()) {
+            Ok(()) => println!(
+                "  Start at login: on (change it from the tray icon or `reelhouse-server autostart off`)"
+            ),
+            Err(e) => eprintln!("  Could not turn on start at login: {e:#}"),
+        }
+        mark_autostart_configured(opts);
+    }
+    println!(
+        "It keeps running after you close this terminal. Quit it from the tray icon or `reelhouse-server stop`."
+    );
     Ok(())
 }
 
-/// Ctrl+C, or SIGTERM (what `kill`, launchd and systemd send).
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term.recv() => {}
-        }
+/// The background process: server on a worker thread, tray on the main thread.
+fn daemon(opts: ServerOptions) -> Result<()> {
+    let data_dir = opts.data_dir();
+    std::fs::create_dir_all(&data_dir)?;
+    init_logging(Some(&instance::log_path(&data_dir)));
+    if let Some((port, _)) = instance::running(&opts) {
+        tracing::info!("already running on port {port}; exiting");
+        return Ok(());
     }
-    #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
+
+    let shutdown = CancellationToken::new();
+    let running = Arc::new(AtomicBool::new(true));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+
+    let server = {
+        let (opts, shutdown, running) = (opts.clone(), shutdown.clone(), running.clone());
+        std::thread::spawn(move || {
+            let result = runtime().and_then(|rt| {
+                rt.block_on(server::serve(opts, shutdown, |info| {
+                    let _ = ready_tx.send(info.clone());
+                }))
+            });
+            if let Err(e) = &result {
+                tracing::error!("server stopped with an error: {e:#}");
+            }
+            running.store(false, Ordering::Relaxed);
+            result
+        })
+    };
+
+    // Wait for the port to be bound (or the server to fail).
+    let Ok(info) = ready_rx.recv() else {
+        return server
+            .join()
+            .unwrap_or_else(|_| anyhow::bail!("server thread panicked"));
+    };
+    instance::write_instance(&data_dir, info.port)?;
+
+    let cfg = tray::TrayConfig {
+        server_name: info.name.clone(),
+        port: info.port,
+        server_args: opts.to_args(),
+    };
+    if let Err(e) = tray::run(cfg, shutdown.clone(), running.clone()) {
+        // E.g. a Linux machine without a desktop session: keep serving.
+        tracing::warn!("no tray icon ({e:#}); running without one");
+    }
+    // Tray gone: either Quit, or the server already stopped. Wait for it.
+    let result = server
+        .join()
+        .unwrap_or_else(|_| anyhow::bail!("server thread panicked"));
+    instance::remove_instance(&data_dir);
+    result
 }

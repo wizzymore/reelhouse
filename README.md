@@ -46,8 +46,24 @@ The UI is identical everywhere. `web/src/platform.ts` is the only place that kno
 ## Run the server
 
 ```sh
-cargo run --release -p reelhouse-server
+cargo build --release -p reelhouse-server
+./target/release/reelhouse-server          # start in the background, then return
 ```
+
+Like Plex, the server runs in the background with a menu bar / tray icon:
+
+| Command                              | What it does                                                                                                                                     |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `reelhouse-server` (or `start`)      | Starts the background server and returns; you can close the terminal. The first start also turns on start at login. `--no-autostart` skips that. |
+| `reelhouse-server stop` / `status`   | Stop it / show whether it's running, its URL, the login setting and the log path.                                                                |
+| `reelhouse-server autostart on\|off` | Start at login (macOS LaunchAgent, Windows per-user Run key, Linux XDG autostart).                                                               |
+| `reelhouse-server run`               | Run in this terminal until Ctrl+C: no tray icon, no login item. Use this for development, Docker or systemd.                                     |
+
+The tray menu has **Open Reelhouse** (the web UI in your browser), **Start at Login** and **Quit Reelhouse**.
+On macOS it lives only in the menu bar (no Dock icon). On Linux it uses StatusNotifierItem over D-Bus (no GTK);
+without a desktop session the server simply runs without a tray. The background server logs to
+`reelhouse.log` in the data directory, and only accepts `stop` from the server machine itself. The login item
+points at the binary you ran `start` (or `autostart on`) with, so run it from the build you intend to keep.
 
 The server's build script builds the web UI (running `pnpm install` first if needed) and puts it in
 `target/<profile>/web`, next to the binary, which is where the server serves it from. To ship the server, copy the

@@ -1,13 +1,14 @@
 //! JSON API handlers.
 
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use api_types::{
     FsEntry, FsListing, HomeResponse, Job, Library, MediaItem, NewLibrary, OptimizeRequest,
     ProgressUpdate, ServerInfo, ServerStatus, SettingsUpdate,
 };
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -74,8 +75,26 @@ pub fn router() -> Router<AppState> {
         .route("/items/{id}/progress", put(set_progress))
         .route("/items/{id}/optimize", post(optimize_item))
         .route("/items/{id}/optimized", delete(delete_optimized))
+        .route("/admin/shutdown", post(admin_shutdown))
         .route("/jobs", get(list_jobs))
         .route("/jobs/{id}/cancel", post(cancel_job))
+}
+
+/// Stop the server. Used by `reelhouse-server stop`; only accepted from the
+/// server machine itself, so nobody else on the LAN can shut it down.
+async fn admin_shutdown(
+    State(s): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> ApiResult<StatusCode> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "only allowed from the server machine".into(),
+        ));
+    }
+    tracing::info!("shutdown requested from the command line");
+    s.shutdown.cancel();
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn info(State(s): State<AppState>) -> Json<ServerInfo> {
