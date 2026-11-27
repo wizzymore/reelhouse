@@ -466,6 +466,9 @@ pub struct FsListing {
     /// What the folder looks like it holds, from its file names, to preselect
     /// the type when adding a library. `None`: no media found.
     pub suggested_kind: Option<LibraryKind>,
+    /// Where browsing can start over: the drives on Windows (`C:\`, `D:\`, …),
+    /// `/` and the mounted disks in `/Volumes` on macOS, `/` on Linux.
+    pub roots: Vec<FsEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, Default)]

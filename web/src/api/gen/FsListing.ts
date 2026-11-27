@@ -10,4 +10,9 @@ export type FsListing = { path: string, parent: string | null, dirs: Array<FsEnt
  * What the folder looks like it holds, from its file names, to preselect
  * the type when adding a library. `None`: no media found.
  */
-suggested_kind: LibraryKind | null, };
+suggested_kind: LibraryKind | null, 
+/**
+ * Where browsing can start over: the drives on Windows (`C:\`, `D:\`, …),
+ * `/` and the mounted disks in `/Volumes` on macOS, `/` on Linux.
+ */
+roots: Array<FsEntry>, };

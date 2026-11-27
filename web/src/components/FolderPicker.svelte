@@ -23,6 +23,18 @@
     }
   }
 
+  /** The root (drive) the shown folder is on: the longest matching one, so a
+   *  macOS volume wins over `/`. Windows paths are case-insensitive. */
+  const currentRoot = $derived.by(() => {
+    if (!listing) return null;
+    const path = listing.path.toLowerCase();
+    return (
+      listing.roots
+        .filter((r) => path.startsWith(r.path.toLowerCase()))
+        .sort((a, b) => b.path.length - a.path.length)[0]?.path ?? null
+    );
+  });
+
   open(value || undefined);
 </script>
 
@@ -39,6 +51,21 @@
       }} placeholder="/path/on/the/server" />
     <Button disabled={!listing?.parent} onclick={() => open(listing?.parent ?? undefined)}>Up</Button>
   </div>
+  {#if listing && listing.roots.length > 1}
+    <div class="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Drives">
+      {#each listing.roots as r (r.path)}
+        <Button
+          size="sm"
+          variant={r.path === currentRoot ? "primary" : "default"}
+          aria-pressed={r.path === currentRoot}
+          title={r.path}
+          onclick={() => open(r.path)}
+        >
+          {r.name}
+        </Button>
+      {/each}
+    </div>
+  {/if}
   {#if error}<p class="mt-2 text-sm text-danger">{error}</p>{/if}
   {#if listing}
     <ul class="mt-2 max-h-[260px] overflow-auto rounded-lg border border-line bg-surface p-1">

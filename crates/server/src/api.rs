@@ -195,8 +195,50 @@ struct FsQuery {
     path: Option<String>,
 }
 
+/// Places to start browsing from; see [`FsListing::roots`].
+fn fs_roots() -> Vec<FsEntry> {
+    #[cfg(windows)]
+    {
+        // A drive without media (an empty card reader or DVD drive) doesn't
+        // exist as a path, so it is left out.
+        ('A'..='Z')
+            .map(|d| format!(r"{d}:\"))
+            .filter(|p| std::path::Path::new(p).is_dir())
+            .map(|p| FsEntry {
+                name: p.trim_end_matches('\\').to_string(),
+                path: p,
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let mut roots = vec![FsEntry {
+            name: "/".into(),
+            path: "/".into(),
+        }];
+        if cfg!(target_os = "macos")
+            && let Ok(entries) = std::fs::read_dir("/Volumes")
+        {
+            let mut volumes: Vec<FsEntry> = entries
+                .filter_map(Result::ok)
+                // The startup disk appears here as a link to `/`.
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| FsEntry {
+                    name: e.file_name().to_string_lossy().into_owned(),
+                    path: e.path().display().to_string(),
+                })
+                .collect();
+            volumes.sort_by_key(|v| v.name.to_lowercase());
+            roots.extend(volumes);
+        }
+        roots
+    }
+}
+
 async fn fs_list(Query(q): Query<FsQuery>) -> ApiResult<Json<FsListing>> {
     let path = match q.path.filter(|p| !p.is_empty()) {
+        // `D:` alone means "the current folder on D:"; the user means `D:\`.
+        Some(p) if cfg!(windows) && p.len() == 2 && p.ends_with(':') => PathBuf::from(p + "\\"),
         Some(p) => PathBuf::from(p),
         None => directories::UserDirs::new()
             .map_or_else(|| PathBuf::from("/"), |u| u.home_dir().to_path_buf()),
@@ -219,8 +261,13 @@ async fn fs_list(Query(q): Query<FsQuery>) -> ApiResult<Json<FsListing>> {
             .ok()
             .flatten()
     };
+    // Checking drives can be slow (e.g. a sleeping network drive).
+    let roots = tokio::task::spawn_blocking(fs_roots)
+        .await
+        .unwrap_or_default();
     Ok(Json(FsListing {
         suggested_kind,
+        roots,
         parent: path.parent().map(|p| p.display().to_string()),
         path: path.display().to_string(),
         dirs,

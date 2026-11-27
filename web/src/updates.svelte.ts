@@ -19,6 +19,10 @@ export const updates = $state({
     error: "",
   },
   server: null as UpdateStatus | null,
+  /** Loading the server's update status (`server` stays as it was meanwhile). */
+  serverLoading: false,
+  /** The last attempt to load it failed. */
+  serverLoadFailed: false,
   serverInstalling: false,
   serverError: "",
 });
@@ -67,10 +71,15 @@ export async function installAppUpdate() {
 }
 
 export async function refreshServerUpdate(checkNow = false) {
+  updates.serverLoading = true;
   try {
     updates.server = checkNow ? await api.updateCheck() : await api.updateStatus();
+    updates.serverLoadFailed = false;
   } catch {
-    updates.server = null;
+    // A failed check keeps what we knew; only the first load leaves nothing.
+    updates.serverLoadFailed = true;
+  } finally {
+    updates.serverLoading = false;
   }
 }
 
