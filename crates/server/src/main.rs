@@ -24,6 +24,16 @@ use tracing_subscriber::EnvFilter;
 
 use crate::server::ServerOptions;
 
+/// Windows process flags for the background server: a console of its own
+/// that is never shown (`CREATE_NO_WINDOW`), in its own process group so
+/// Ctrl+C in the terminal that started it doesn't reach it.
+///
+/// Not `DETACHED_PROCESS`: a process without any console makes Windows open a
+/// visible terminal window for every console program it starts (ffmpeg,
+/// ffprobe), whereas children inherit the hidden console.
+#[cfg(windows)]
+pub const BACKGROUND_FLAGS: u32 = 0x0800_0000 /* CREATE_NO_WINDOW */ | 0x0000_0200 /* CREATE_NEW_PROCESS_GROUP */;
+
 #[derive(Parser, Debug)]
 #[command(
     version,
@@ -76,6 +86,10 @@ enum Command {
     /// The background process itself (started by `start` and at login).
     #[command(hide = true)]
     Daemon,
+    /// Opened like an app (Start Menu, `Reelhouse Server.app`): open the web
+    /// UI if the server already runs, else become the background server.
+    #[command(hide = true)]
+    App,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
@@ -222,6 +236,7 @@ fn main() -> Result<()> {
         }
         Command::Update { check } => update_command(&opts, check),
         Command::Daemon => daemon(opts),
+        Command::App => app_launch(opts),
     }
 }
 
@@ -369,6 +384,13 @@ fn daemon(opts: ServerOptions) -> Result<()> {
     }
 
     update::cleanup_after_update();
+
+    // Login items made by earlier versions start reelhouse-server.exe itself,
+    // which shows a terminal window; point them at the windowless launcher.
+    #[cfg(windows)]
+    if let Err(e) = autostart::repair_legacy(&opts.to_args()) {
+        tracing::warn!("could not update the login item: {e:#}");
+    }
 
     // A background server must not be throttled by App Nap (it would stall
     // streams, scans and the tray). Held for the life of the process.

@@ -11,6 +11,22 @@ pub use decide::{Plan, StreamAction, decide};
 pub use hw::Encoders;
 pub use probe::{AudioTags, probe, probe_with_tags};
 
+/// A command for a helper program (ffmpeg, ffprobe, tar, …). Always use this
+/// instead of `Command::new` for helpers: on Windows it sets
+/// `CREATE_NO_WINDOW`. The background server has no console, so without the
+/// flag Windows opens a new terminal window for every console program it
+/// starts.
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// File extensions the scanner treats as video.
 pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "m4v", "mov", "webm", "avi", "ts", "m2ts", "mts", "wmv", "flv", "mpg", "mpeg",

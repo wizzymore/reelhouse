@@ -94,26 +94,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Test
         run: cargo test --workspace
-      - name: Build
-        run: cargo build --release -p reelhouse-server
-      - name: Fetch ffmpeg
+      - name: Install Inno Setup
         shell: pwsh
         run: |
-          $name = "ffmpeg-n$env:FFMPEG_BRANCH-latest-win64-gpl-$env:FFMPEG_BRANCH"
-          Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$name.zip" -OutFile ffmpeg.zip
-          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-dl
-          New-Item -ItemType Directory -Force ffmpeg | Out-Null
-          Copy-Item "ffmpeg-dl/$name/bin/ffmpeg.exe", "ffmpeg-dl/$name/bin/ffprobe.exe" ffmpeg/
-          ./ffmpeg/ffmpeg.exe -hide_banner -version | Select-Object -First 1
-      - name: Collect
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+      - name: Build zip and installer (with ffmpeg)
         shell: pwsh
-        run: |
-          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
-          New-Item -ItemType Directory -Force dist, staging | Out-Null
-          Copy-Item target/release/reelhouse-server.exe, ffmpeg/ffmpeg.exe, ffmpeg/ffprobe.exe staging/
-          Copy-Item -Recurse target/release/web staging/web
-          Copy-Item licenses/FFMPEG.md staging/FFMPEG-LICENSE.md
-          Compress-Archive -Path staging/* -DestinationPath "dist/reelhouse-server-$version-windows-x64.zip"
+        run: ./scripts/package-windows-server.ps1 -FfmpegBranch $env:FFMPEG_BRANCH
       - uses: actions/upload-artifact@v7
         with:
           name: server-windows

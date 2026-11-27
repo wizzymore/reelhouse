@@ -7,7 +7,6 @@ use std::time::UNIX_EPOCH;
 use anyhow::{Context, Result};
 use api_types::{Library, LibraryKind, MediaKind};
 use futures::StreamExt;
-use tokio::process::Command;
 use walkdir::WalkDir;
 
 use crate::db::{Db, ItemRow};
@@ -117,7 +116,7 @@ pub fn thumbnail_path(thumbs_dir: &Path, item_id: i64) -> PathBuf {
 
 pub async fn make_thumbnail(input: &Path, duration: Option<f64>, output: &Path) -> Result<()> {
     let at = duration.map_or(10.0, |d| (d * 0.15).min(300.0));
-    let out = Command::new("ffmpeg")
+    let out = media::command("ffmpeg")
         .args(media::ffmpeg::thumbnail_args(input, at, output))
         .kill_on_drop(true)
         .output()
@@ -322,7 +321,7 @@ async fn make_cover(input: &Path, embedded: bool, output: &Path) -> Result<bool>
     let Some(source) = source else {
         return Ok(false);
     };
-    let out = Command::new("ffmpeg")
+    let out = media::command("ffmpeg")
         .args(media::ffmpeg::cover_args(&source, output))
         .kill_on_drop(true)
         .output()

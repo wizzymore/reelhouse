@@ -20,7 +20,7 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use media::ffmpeg::StreamOutput;
 use tokio::io::AsyncReadExt;
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
 use crate::api::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -149,7 +149,7 @@ async fn start_session(s: &AppState, id: i64, q: &StreamQuery, sid: &str) -> Api
         StreamOutput::Hls { dir: &dir },
     );
     tracing::debug!("hls {id}: ffmpeg {}", args.join(" "));
-    let mut child = Command::new("ffmpeg")
+    let mut child = media::command("ffmpeg")
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

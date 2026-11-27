@@ -7,6 +7,12 @@ edition.workspace = true
 name = "reelhouse-server"
 path = "src/main.rs"
 
+# Starts reelhouse-server without a terminal window (Windows Start Menu
+# shortcut and login item). See src/launcher.rs.
+[[bin]]
+name = "reelhouse-launcher"
+path = "src/launcher.rs"
+
 [dependencies]
 api-types.workspace = true
 discovery.workspace = true
@@ -46,6 +52,9 @@ sha2 = "0.11"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tao = "0.38"
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSString"] }

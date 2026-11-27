@@ -2536,6 +2536,7 @@ dependencies = [
  "tracing-subscriber",
  "tray-icon",
  "uuid",
+ "windows-registry",
 ]
 
 [[package]]

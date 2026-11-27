@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 use api_types::HwAccelInfo;
-use tokio::process::Command;
 
 /// VAAPI render node used on Linux.
 pub const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
@@ -111,7 +110,7 @@ pub fn is_hw_encoder(enc: &str) -> bool {
 }
 
 async fn list_encoders() -> BTreeSet<String> {
-    let Ok(out) = Command::new("ffmpeg")
+    let Ok(out) = crate::command("ffmpeg")
         .args(["-hide_banner", "-encoders"])
         .output()
         .await
@@ -132,7 +131,7 @@ async fn list_encoders() -> BTreeSet<String> {
 }
 
 async fn test_encode(encoder: &str) -> bool {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::command("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error"]);
     if encoder.ends_with("vaapi") {
         cmd.args(["-vaapi_device", VAAPI_DEVICE]);
@@ -152,7 +151,7 @@ async fn test_encode(encoder: &str) -> bool {
 }
 
 pub async fn ffmpeg_version() -> Option<String> {
-    let out = Command::new("ffmpeg").arg("-version").output().await.ok()?;
+    let out = crate::command("ffmpeg").arg("-version").output().await.ok()?;
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .next()

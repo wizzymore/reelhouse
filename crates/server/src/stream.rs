@@ -17,7 +17,6 @@ use media::ffmpeg::StreamOutput;
 use media::{Plan, StreamAction};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 use tokio_util::io::ReaderStream;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -301,7 +300,7 @@ pub async fn live_stream(
         StreamOutput::Pipe,
     );
     tracing::debug!("stream {id}: ffmpeg {}", args.join(" "));
-    let mut child = Command::new("ffmpeg")
+    let mut child = media::command("ffmpeg")
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -406,7 +405,7 @@ pub async fn subtitles(
             "image-based subtitles cannot be converted to WebVTT",
         ));
     }
-    let out = Command::new("ffmpeg")
+    let out = media::command("ffmpeg")
         .args(media::ffmpeg::subtitle_args(&files.path, index))
         .kill_on_drop(true)
         .output()

@@ -4,7 +4,6 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use api_types::{AudioTrack, MediaInfo, SubtitleTrack, VideoInfo};
 use serde::Deserialize;
-use tokio::process::Command;
 
 #[derive(Deserialize)]
 struct Output {
@@ -133,7 +132,7 @@ pub async fn probe(path: &Path) -> Result<MediaInfo> {
 
 /// ffprobe, plus the music tags (for music libraries).
 pub async fn probe_with_tags(path: &Path) -> Result<(MediaInfo, AudioTags)> {
-    let out = Command::new("ffprobe")
+    let out = crate::command("ffprobe")
         .args([
             "-v",
             "error",
@@ -174,7 +173,7 @@ pub async fn copy_stream_start(path: &Path, start: f64) -> Result<f64> {
     if start <= 0.0 {
         return Ok(0.0);
     }
-    let out = Command::new("ffmpeg")
+    let out = crate::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-ss"])
         .arg(format!("{start:.3}"))
         .args(["-copyts", "-i"])

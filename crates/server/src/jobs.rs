@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use api_types::{Job, JobKind, JobStatus, OptimizeProfile, ServerEvent};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::{Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
@@ -261,7 +260,7 @@ async fn optimize(
 
     let args = media::ffmpeg::optimize_args(&files.path, &tmp, profile, &info, &state.encoders);
     tracing::info!("optimize {item_id}: ffmpeg {}", args.join(" "));
-    let mut child = Command::new("ffmpeg")
+    let mut child = media::command("ffmpeg")
         .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

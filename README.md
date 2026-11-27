@@ -56,7 +56,7 @@ Like Plex, the server runs in the background with a menu bar / tray icon:
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `reelhouse-server` (or `start`)      | Starts the background server and returns; you can close the terminal. The first start also turns on start at login. `--no-autostart` skips that. |
 | `reelhouse-server stop` / `status`   | Stop it / show whether it's running, its URL, the login setting and the log path.                                                                |
-| `reelhouse-server autostart on\|off` | Start at login (macOS LaunchAgent, Windows per-user Run key, Linux XDG autostart).                                                               |
+| `reelhouse-server autostart on\|off` | Start at login (macOS LaunchAgent, Windows per-user Run key via `reelhouse-launcher.exe`, Linux XDG autostart).                                  |
 | `reelhouse-server run`               | Run in this terminal until Ctrl+C: no tray icon, no login item. Use this for development, Docker or systemd.                                     |
 
 The tray menu has **Open Reelhouse** (the web UI in your browser), **Start at Login** and **Quit Reelhouse**.
@@ -89,6 +89,23 @@ to its own binary. It is ad-hoc signed, so on other Macs the first open is block
 Settings → Privacy & Security → Open Anyway**. Set
 `SIGN_IDENTITY="Developer ID Application: …"` to sign it properly (then notarize the .dmg). The CLI commands
 above work on the bundled binary too: `"/Applications/Reelhouse Server.app/Contents/MacOS/reelhouse-server" status`.
+
+### Optional: Windows installer
+
+```powershell
+scripts/package-windows-server.ps1               # build, fetch ffmpeg, zip + installer in dist/
+scripts/package-windows-server.ps1 -NoInstaller  # only the zip
+```
+
+The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`);
+the script is `packaging/windows/reelhouse-server.iss`. It installs for the current user, without admin rights,
+into `%LOCALAPPDATA%\Programs\Reelhouse Server` (so self-update can replace the files), adds a Start Menu
+shortcut, and starts the server when it finishes. Upgrading stops the running server first; uninstalling also
+removes the login item but keeps the library and settings (`%APPDATA%\reelhouse`).
+
+`reelhouse-server.exe` is a console program so the CLI works in a terminal. The Start Menu shortcut and the login
+item use `reelhouse-launcher.exe` instead, which starts it without a terminal window (or opens the web UI when
+it's already running). All ffmpeg/ffprobe processes are started with `CREATE_NO_WINDOW` (`media::command`).
 
 ### Updates
 
@@ -139,7 +156,8 @@ push origin v0.2.0`) to also get a **draft GitHub Release** with all of them:
 | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | `Reelhouse-Server-<v>-macos-arm64.dmg` / `-intel.dmg`        | Reelhouse Server.app with ffmpeg + ffprobe                   |
 | `reelhouse-server-<v>-macos-arm64.tar.gz` / `-intel.tar.gz`  | CLI server, web UI, ffmpeg + ffprobe                         |
-| `reelhouse-server-<v>-windows-x64.zip`                       | `reelhouse-server.exe`, web UI, `ffmpeg.exe` + `ffprobe.exe` |
+| `reelhouse-server-<v>-windows-x64.zip`                       | `reelhouse-server.exe` + launcher, web UI, ffmpeg + ffprobe  |
+| `Reelhouse-Server-<v>-windows-x64-setup.exe`                 | Installer with the same contents (see above)                 |
 | `Reelhouse_<v>-macos-universal.dmg`                          | Desktop app (Apple Silicon + Intel)                          |
 | `Reelhouse_<v>_x64_en-US.msi`, `Reelhouse_<v>_x64-setup.exe` | Desktop app installers for Windows                           |
 

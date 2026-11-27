@@ -293,7 +293,7 @@ async fn install_inner(update: &ServerUpdate, data_dir: &Path) -> Result<()> {
     let staging = work.join("staging");
     tokio::fs::create_dir_all(&staging).await?;
     // bsdtar: on macOS, and on Windows 10+ (where it also reads .zip).
-    let out = tokio::process::Command::new("tar")
+    let out = media::command("tar")
         .arg("-xf")
         .arg(&package)
         .arg("-C")
@@ -316,9 +316,23 @@ async fn install_inner(update: &ServerUpdate, data_dir: &Path) -> Result<()> {
     })
     .await??;
     let _ = tokio::fs::remove_dir_all(&work).await;
+    #[cfg(windows)]
+    set_installed_version(&update.version);
     *RESTART_EXE.lock().unwrap_or_else(|e| e.into_inner()) = Some(exe);
     tracing::info!("installed Reelhouse Server {}; restarting", update.version);
     Ok(())
+}
+
+/// Installed with the Windows installer (packaging/windows/reelhouse-server.iss)?
+/// Then keep the version in "Installed apps" current. Its `AppId` names the key.
+#[cfg(windows)]
+fn set_installed_version(version: &str) {
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{5CFC9385-8070-4C82-8777-B56164132FC2}_is1";
+    if let Ok(key) = windows_registry::CURRENT_USER.options().read().write().open(KEY)
+        && let Err(e) = key.set_string("DisplayVersion", version)
+    {
+        tracing::warn!("could not update the installed version: {e}");
+    }
 }
 
 pub fn take_restart_exe() -> Option<PathBuf> {
@@ -436,7 +450,7 @@ pub fn spawn_detached(exe: &Path, args: &[String]) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
+        cmd.creation_flags(crate::BACKGROUND_FLAGS);
     }
     cmd.spawn().context("starting the updated server")?;
     Ok(())
