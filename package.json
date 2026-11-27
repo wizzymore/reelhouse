@@ -1,0 +1,12 @@
+{
+  "name": "reelhouse",
+  "private": true,
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "web:dev": "pnpm --filter reelhouse-web dev",
+    "web:build": "pnpm --filter reelhouse-web build",
+    "web:check": "pnpm --filter reelhouse-web check",
+    "client:dev": "pnpm --filter reelhouse-client dev",
+    "client:build": "pnpm --filter reelhouse-client build"
+  }
+}

@@ -152,7 +152,7 @@ async fn main() -> Result<()> {
             app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
         }
         None => tracing::warn!(
-            "web UI not found; build it with `npm run build` in web/ or pass --web-dir"
+            "web UI not found; build it with `pnpm web:build` or pass --web-dir"
         ),
     }
     let app = app

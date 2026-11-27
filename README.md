@@ -37,7 +37,7 @@ The UI is identical everywhere. `web/src/platform.ts` is the only place that kno
 
 ## Requirements
 
-- Rust 1.95+ and Node 20+
+- Rust 1.95+, Node 20+ and pnpm
 - **ffmpeg and ffprobe** on the server's `PATH` (`brew install ffmpeg`, `apt install ffmpeg`, …)
 - For the desktop app: CMake and Ninja on macOS and Windows. The first build downloads the CEF binary
   distribution (~1 GB) into `~/Library/Caches/tauri-cef` (macOS), `~/.cache/tauri-cef` (Linux) or
@@ -46,7 +46,7 @@ The UI is identical everywhere. `web/src/platform.ts` is the only place that kno
 ## Run the server
 
 ```sh
-cd web && npm install && npm run build && cd ..
+pnpm install && pnpm web:build
 cargo run --release -p reelhouse-server
 ```
 
@@ -68,9 +68,9 @@ Data (database, thumbnails, optimized copies) lives in the platform data directo
 ## Run the desktop app
 
 ```sh
-cd client && npm install
-npx tauri dev      # development (starts the UI dev server too)
-npx tauri build    # installers / app bundles in client/src-tauri/target/release/bundle
+pnpm install
+pnpm client:dev     # development (starts the UI dev server too)
+pnpm client:build   # installers / app bundles in client/src-tauri/target/release/bundle
 ```
 
 On first launch the app searches the LAN. If it finds exactly one server it connects right away; otherwise you
@@ -81,8 +81,8 @@ automatically. A manual address field exists for networks that block multicast a
 
 ```sh
 cargo run -p reelhouse-server        # API on :7480
-cd web && npm run dev                # UI on http://localhost:5480, /api proxied to :7480
-npm run check                        # svelte-check / TypeScript
+pnpm web:dev                         # UI on http://localhost:5480, /api proxied to :7480
+pnpm web:check                       # svelte-check / TypeScript
 cargo test -p api-types              # regenerate web/src/api/gen/*.ts after changing api-types
 ```
 
