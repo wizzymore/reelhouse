@@ -166,7 +166,7 @@
         seek(position - 10);
         break;
       case "ArrowRight":
-        seek(position + 30);
+        seek(position + 10);
         break;
       case "ArrowUp":
         volume = Math.min(1, volume + 0.1);
@@ -289,7 +289,7 @@
     <div class="row">
       <button class="ghost big" onclick={toggle}>{paused ? "▶" : "❚❚"}</button>
       <button class="ghost" onclick={() => seek(position - 10)}>−10s</button>
-      <button class="ghost" onclick={() => seek(position + 30)}>+30s</button>
+      <button class="ghost" onclick={() => seek(position + 10)}>+10s</button>
       <button class="ghost" onclick={() => (muted = !muted)}>{muted || volume === 0 ? "🔇" : "🔊"}</button>
       <input class="vol" type="range" min="0" max="1" step="0.05" bind:value={volume} />
       <div class="spacer"></div>
