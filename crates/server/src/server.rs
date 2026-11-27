@@ -169,12 +169,13 @@ pub async fn serve(
     let mut app = Router::new()
         .nest("/api", api::router())
         .with_state(state.clone());
-    // The build script puts the UI in `web/` next to the binary.
+    // The build script puts the UI in `web/` next to the binary; in the macOS
+    // app bundle it lives in `Contents/Resources/web`.
     let web_dir = opts.web_dir.clone().or_else(|| {
-        std::env::current_exe()
-            .ok()?
-            .parent()
-            .map(|p| p.join("web"))
+        let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        [exe_dir.join("web"), exe_dir.join("../Resources/web")]
+            .into_iter()
+            .find(|d| d.join("index.html").is_file())
     });
     match web_dir.filter(|d| d.join("index.html").is_file()) {
         Some(dir) => {

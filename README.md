@@ -64,6 +64,26 @@ without a desktop session the server simply runs without a tray. The background 
 `reelhouse.log` in the data directory, and only accepts `stop` from the server machine itself. The login item
 points at the binary you ran `start` (or `autostart on`) with, so run it from the build you intend to keep.
 
+**After changing the code**, rebuild and restart the background server in one go:
+
+```sh
+pnpm server:restart     # cargo build --release, then `reelhouse-server restart` (stop if running, start)
+```
+
+### Optional: install as a macOS app
+
+```sh
+pnpm server:bundle      # target/release/bundle/Reelhouse Server.app
+pnpm server:dmg         # …plus Reelhouse-Server-<version>.dmg with an Applications shortcut
+```
+
+Drag **Reelhouse Server.app** to Applications and open it: it starts the server in the menu bar (no Dock icon,
+no terminal) and, on first launch, turns on start at login. Opening it again while it runs opens the web UI. The
+bundle carries the web UI and the Local Network permission text; ffmpeg still comes from the system
+(`brew install ffmpeg`). It is ad-hoc signed, so on other Macs the first open needs right-click → Open; set
+`SIGN_IDENTITY="Developer ID Application: …"` to sign it properly (then notarize the .dmg). The CLI commands
+above work on the bundled binary too: `"/Applications/Reelhouse Server.app/Contents/MacOS/reelhouse-server" status`.
+
 The server's build script builds the web UI (running `pnpm install` first if needed) and puts it in
 `target/<profile>/web`, next to the binary, which is where the server serves it from. To ship the server, copy the
 binary together with that `web/` folder. Set `REELHOUSE_SKIP_WEB_BUILD=1` to build without Node; `--web-dir`

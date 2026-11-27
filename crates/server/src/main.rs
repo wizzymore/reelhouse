@@ -53,6 +53,13 @@ enum Command {
     Run,
     /// Stop the background server.
     Stop,
+    /// Stop the background server if it's running, then start it again (e.g.
+    /// after rebuilding).
+    Restart {
+        /// Don't turn on start-at-login on the first start.
+        #[arg(long)]
+        no_autostart: bool,
+    },
     /// Show whether the server is running.
     Status,
     /// Show, or turn on/off, starting the background server at login.
@@ -104,14 +111,38 @@ fn extend_path_for_ffmpeg() {
     }
 }
 
+/// Running from inside a macOS app bundle (`Reelhouse Server.app`)?
+fn in_app_bundle() -> bool {
+    std::env::current_exe()
+        .map(|e| e.to_string_lossy().contains(".app/Contents/MacOS/"))
+        .unwrap_or(false)
+}
+
 fn main() -> Result<()> {
     extend_path_for_ffmpeg();
-    let cli = Cli::parse();
+    // Old macOS versions pass a `-psn_…` process serial number to apps
+    // launched from Finder; it isn't ours to parse.
+    let cli =
+        Cli::parse_from(std::env::args_os().filter(|a| !a.to_string_lossy().starts_with("-psn_")));
     let opts = cli.opts;
-    match cli.command.unwrap_or(Command::Start {
-        no_autostart: false,
-    }) {
+    let command = match cli.command {
+        Some(c) => c,
+        // Double-clicked `Reelhouse Server.app`: no terminal to return to.
+        None if in_app_bundle() => return app_launch(opts),
+        None => Command::Start {
+            no_autostart: false,
+        },
+    };
+    match command {
         Command::Start { no_autostart } => start(&opts, no_autostart),
+        Command::Restart { no_autostart } => {
+            if let Some((port, _)) = instance::running(&opts) {
+                print!("Stopping Reelhouse… ");
+                instance::stop(port)?;
+                println!("done.");
+            }
+            start(&opts, no_autostart)
+        }
         Command::Run => {
             init_logging(None);
             if let Some((port, _)) = instance::running(&opts) {
@@ -233,6 +264,23 @@ fn start(opts: &ServerOptions, no_autostart: bool) -> Result<()> {
         "It keeps running after you close this terminal. Quit it from the tray icon or `reelhouse-server stop`."
     );
     Ok(())
+}
+
+/// Launched as `Reelhouse Server.app` (Finder, Launchpad, Spotlight). Like
+/// Plex: if the server is already running, opening the app again opens the
+/// web UI; otherwise it becomes the background server with its menu bar icon.
+fn app_launch(opts: ServerOptions) -> Result<()> {
+    if let Some((port, _)) = instance::running(&opts) {
+        let _ = open::that_detached(format!("http://localhost:{port}"));
+        return Ok(());
+    }
+    if !autostart_marker(&opts).exists() {
+        // First launch: start at login, as with `start` (logged, since there
+        // is no terminal).
+        let _ = autostart::set(true, &opts.to_args());
+        mark_autostart_configured(&opts);
+    }
+    daemon(opts)
 }
 
 /// The background process: server on a worker thread, tray on the main thread.
