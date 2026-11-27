@@ -142,9 +142,17 @@ pub enum StreamOutput<'a> {
 pub const HLS_SEGMENT_SECS: u32 = 4;
 
 /// Live remux/transcode. `start` seeks the input.
+///
+/// `keyframe` is where copied video really begins when seeking to `start`
+/// ([`crate::probe::copy_stream_start`]). When given, the audio is read from a
+/// second input seeked to that keyframe, so both tracks begin at the same
+/// source time and the stream's time 0 is exactly `keyframe`. (Otherwise the
+/// video would begin seconds before the audio, and fragmented MP4 starts each
+/// track at 0 regardless, putting them out of sync.)
 pub fn stream_args(
     input: &Path,
     start: f64,
+    keyframe: Option<f64>,
     plan: &Plan,
     info: &MediaInfo,
     output: StreamOutput,
@@ -152,20 +160,36 @@ pub fn stream_args(
     let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin"]
         .map(s)
         .to_vec();
-    a.extend(pre_input_args(&plan.video));
-    if matches!(output, StreamOutput::Hls { .. }) {
-        // Segments go to disk instead of a socket, so nothing slows ffmpeg
-        // down: cap it at 2× realtime after a 30 s head start, so a stopped
-        // or seeked-away session doesn't remux the whole film in the background.
-        a.extend(["-readrate", "2", "-readrate_initial_burst", "30"].map(s));
+    let hls = matches!(output, StreamOutput::Hls { .. });
+    let copy_seek = plan.video == StreamAction::Copy && start > 0.0;
+    let audio_input = match keyframe {
+        Some(_) if copy_seek && plan.audio.is_some() => 1,
+        _ => 0,
+    };
+    if copy_seek {
+        // Keep source timestamps (re-based below), so the two inputs line up.
+        a.push(s("-copyts"));
     }
-    if start > 0.0 {
-        a.extend([s("-ss"), format!("{start:.3}")]);
+    let add_input = |a: &mut Vec<String>, seek: f64| {
+        a.extend(pre_input_args(&plan.video));
+        if hls {
+            // Segments go to disk instead of a socket, so nothing slows ffmpeg
+            // down: cap it at 2x realtime after a 30 s head start, so a stopped
+            // or seeked-away session doesn't remux the whole film.
+            a.extend(["-readrate", "2", "-readrate_initial_burst", "30"].map(s));
+        }
+        if seek > 0.0 {
+            a.extend([s("-ss"), format!("{seek:.3}")]);
+        }
+        a.extend([s("-i"), path_arg(input)]);
+    };
+    add_input(&mut a, start);
+    if audio_input == 1 {
+        add_input(&mut a, keyframe.unwrap_or(start));
     }
-    a.extend([s("-i"), path_arg(input)]);
     a.extend(["-map", "0:v:0"].map(s));
     if plan.audio.is_some() {
-        a.extend([s("-map"), format!("0:a:{}", plan.audio_track)]);
+        a.extend([s("-map"), format!("{audio_input}:a:{}", plan.audio_track)]);
     }
     a.extend(["-sn", "-dn", "-map_chapters", "-1"].map(s));
 
@@ -173,6 +197,10 @@ pub fn stream_args(
     match &plan.video {
         StreamAction::Copy => {
             a.extend(["-c:v", "copy"].map(s));
+            if copy_seek {
+                // Re-base the copied timestamps so the keyframe is time 0.
+                a.extend(["-avoid_negative_ts", "make_zero"].map(s));
+            }
             if plan.video_codec == "hevc" && plan.container == "mp4" {
                 a.extend(["-tag:v", "hvc1"].map(s));
             }
@@ -228,13 +256,14 @@ pub fn stream_args(
             a.push(s("pipe:1"));
         }
         StreamOutput::Pipe => {
-            // Fragmented MP4 so the browser can start playing before the end.
+            // Fragmented MP4 so the browser can start playing before the end. delay_moov:
+            // write the header after the first packets, which AC-3/E-AC-3 need.
             a.extend(
                 [
                     "-f",
                     "mp4",
                     "-movflags",
-                    "frag_keyframe+empty_moov+default_base_moof",
+                    "frag_keyframe+empty_moov+default_base_moof+delay_moov",
                 ]
                 .map(s),
             );
@@ -504,20 +533,25 @@ mod tests {
         let a = stream_args(
             Path::new("/m/x.mkv"),
             61.5,
+            Some(59.625),
             &plan,
             &info(),
             StreamOutput::Pipe,
         )
         .join(" ");
-        assert!(a.contains("-ss 61.500 -i /m/x.mkv"));
-        assert!(a.contains("-c:v copy -tag:v hvc1"));
+        // Video seeks to the requested time, audio to the keyframe it lands on.
+        assert!(a.contains(
+            "-copyts -ss 61.500 -i /m/x.mkv -ss 59.625 -i /m/x.mkv -map 0:v:0 -map 1:a:0"
+        ));
+        assert!(a.contains("-c:v copy -avoid_negative_ts make_zero -tag:v hvc1"));
         assert!(a.contains("-c:a aac -b:a 384k -ac 6"));
-        assert!(a.ends_with("frag_keyframe+empty_moov+default_base_moof pipe:1"));
+        assert!(a.ends_with("frag_keyframe+empty_moov+default_base_moof+delay_moov pipe:1"));
         assert!(!a.contains("-readrate"));
 
         let hls = stream_args(
             Path::new("/m/x.mkv"),
             0.0,
+            None,
             &plan,
             &info(),
             StreamOutput::Hls {
@@ -525,7 +559,12 @@ mod tests {
             },
         )
         .join(" ");
-        assert!(hls.contains("-readrate 2 -readrate_initial_burst 30 -i /m/x.mkv"));
+        assert!(
+            hls.contains(
+                "-readrate 2 -readrate_initial_burst 30 -i /m/x.mkv -map 0:v:0 -map 0:a:0"
+            )
+        );
+        assert!(!hls.contains("-copyts"));
         assert!(hls.contains("-c:v copy -tag:v hvc1"));
         assert!(hls.contains("-hls_segment_type fmp4"));
         assert!(hls.ends_with("-hls_segment_filename /tmp/s1/seg%05d.m4s /tmp/s1/index.m3u8"));

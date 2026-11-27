@@ -65,7 +65,7 @@
   const position = $derived(offset + cur);
   const total = $derived(decision?.duration_secs ?? item?.info?.duration_secs ?? 0);
   const subtitle = $derived(decision?.subtitles.find((s) => s.index === subIndex) ?? null);
-  const subSrc = $derived(subtitle ? url(subtitle.url) + (decision?.native_seek ? "" : `?start=${offset.toFixed(2)}`) : "");
+  const subSrc = $derived(subtitle ? url(subtitle.url) + (decision?.native_seek ? "" : `?start=${offset.toFixed(3)}`) : "");
 
   async function load(startAt: number, force = false) {
     error = "";
@@ -73,19 +73,34 @@
     const caps = { ...detectCaps(), hls: detectCaps().hls && !hlsFailed };
     decision = await api.playback(id, { caps, audio_track: audioTrack, force_transcode: force });
     audioTrack = decision.audio_track;
-    setSource(startAt);
+    void setSource(startAt);
   }
 
-  function setSource(t: number) {
+  let sourceToken = 0;
+
+  async function setSource(t: number) {
     if (!video || !decision) return;
+    const token = ++sourceToken;
     buffering = true;
     if (decision.native_seek) {
       offset = 0;
       video.src = url(decision.url);
       if (t > 0) video.addEventListener("loadedmetadata", () => video && (video.currentTime = t), { once: true });
     } else {
-      offset = t;
-      video.src = url(decision.url) + `&start=${t.toFixed(2)}`;
+      // Live stream restarted at `t`. When the video is copied (remux, audio
+      // conversion) it can only begin on a keyframe, often seconds before `t`;
+      // the server says which, and that is what the stream's time 0 is.
+      const start = Math.round(t * 100) / 100;
+      let zero = start;
+      if (start > 0 && decision.mode !== "transcode") {
+        zero = await api.seekPoint(id, start).then(
+          (p) => p.start,
+          () => start,
+        );
+        if (token !== sourceToken || !video) return; // a newer seek won
+      }
+      offset = zero;
+      video.src = url(decision.url) + `&start=${start.toFixed(2)}`;
     }
     video.play().catch(() => {});
   }
@@ -94,7 +109,7 @@
     if (!video || !decision) return;
     t = Math.max(0, Math.min(t, (total || Infinity) - 1));
     if (decision.native_seek) video.currentTime = t;
-    else setSource(t);
+    else void setSource(t);
   }
 
   function toggle() {

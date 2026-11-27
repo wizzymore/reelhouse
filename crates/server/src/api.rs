@@ -70,6 +70,7 @@ pub fn router() -> Router<AppState> {
         .route("/items/{id}/optimized/file", get(stream::optimized_file))
         .route("/items/{id}/stream", get(stream::live_stream))
         .route("/items/{id}/hls", get(hls::start))
+        .route("/items/{id}/seek", get(stream::seek_point))
         .route("/hls/{sid}/{file}", get(hls::serve))
         .route("/items/{id}/subtitles/{index}", get(stream::subtitles))
         .route("/items/{id}/progress", put(set_progress))

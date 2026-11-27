@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use api_types::{MediaInfo, PlaybackDecision, PlaybackMode, PlaybackRequest, SubtitleRef};
+use api_types::{
+    MediaInfo, PlaybackDecision, PlaybackMode, PlaybackRequest, SeekPoint, SubtitleRef,
+};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
@@ -279,7 +281,15 @@ pub async fn live_stream(
     Query(q): Query<StreamQuery>,
 ) -> ApiResult<Response> {
     let (files, info, plan) = plan_from_query(&s, id, &q)?;
-    let args = media::ffmpeg::stream_args(&files.path, q.start(), &plan, &info, StreamOutput::Pipe);
+    let keyframe = stream_keyframe(&files.path, q.start(), &plan).await;
+    let args = media::ffmpeg::stream_args(
+        &files.path,
+        q.start(),
+        keyframe,
+        &plan,
+        &info,
+        StreamOutput::Pipe,
+    );
     tracing::debug!("stream {id}: ffmpeg {}", args.join(" "));
     let mut child = Command::new("ffmpeg")
         .args(&args)
@@ -316,6 +326,46 @@ pub async fn live_stream(
         Body::from_stream(body),
     )
         .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct SeekQuery {
+    t: f64,
+}
+
+/// For a stream that copies the video and starts past 0: the source time the
+/// stream's time 0 will correspond to (see `stream_args`).
+pub async fn stream_keyframe(path: &std::path::Path, start: f64, plan: &Plan) -> Option<f64> {
+    if plan.video != StreamAction::Copy || start <= 0.0 {
+        return None;
+    }
+    media::probe::copy_stream_start(path, start)
+        .await
+        .map_err(|e| tracing::warn!("keyframe lookup failed: {e:#}"))
+        .ok()
+}
+
+/// Where a stream that copies the video and is asked to start at `t` really
+/// starts. Players request the stream with `start=t`, and use this as their
+/// clock offset and for shifting subtitles.
+pub async fn seek_point(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<SeekQuery>,
+) -> ApiResult<Json<SeekPoint>> {
+    let files =
+        s.db.item_files(id)?
+            .ok_or_else(|| ApiError::not_found("item"))?;
+    // Same rounding as the stream's `-ss`, so the same keyframe is found.
+    let t = (q.t.max(0.0) * 1000.0).round() / 1000.0;
+    let start = match media::probe::copy_stream_start(&files.path, t).await {
+        Ok(k) => k,
+        Err(e) => {
+            tracing::warn!(item = id, "keyframe lookup failed: {e:#}");
+            t
+        }
+    };
+    Ok(Json(SeekPoint { start }))
 }
 
 #[derive(Deserialize)]

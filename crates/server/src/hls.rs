@@ -139,9 +139,11 @@ async fn start_session(s: &AppState, id: i64, q: &StreamQuery, sid: &str) -> Api
     let _ = tokio::fs::remove_dir_all(&dir).await;
     tokio::fs::create_dir_all(&dir).await?;
 
+    let keyframe = crate::stream::stream_keyframe(&files.path, q.start(), &plan).await;
     let args = media::ffmpeg::stream_args(
         &files.path,
         q.start(),
+        keyframe,
         &plan,
         &info,
         StreamOutput::Hls { dir: &dir },

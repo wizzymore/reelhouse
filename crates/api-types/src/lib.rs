@@ -265,6 +265,15 @@ pub struct PlaybackDecision {
     pub audio_track: u32,
 }
 
+/// Where a live stream asked to start at some time really starts: the video
+/// keyframe at or before it. Request the stream with `start` = this value and
+/// use it as the player's clock offset, so time and subtitles stay in sync.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SeekPoint {
+    pub start: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct ProgressUpdate {

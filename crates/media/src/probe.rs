@@ -80,6 +80,59 @@ pub async fn probe(path: &Path) -> Result<MediaInfo> {
     parse(&out.stdout, ext)
 }
 
+/// Where a stream that copies the video and seeks to `start` really begins.
+///
+/// Copied video can only begin on a keyframe, and which one ffmpeg lands on
+/// depends on the container's seek index (in MKV, often a keyframe several
+/// seconds earlier, and not always the nearest one). So ask ffmpeg itself,
+/// with the same seek the stream will use, for its first video packet.
+/// Returns that packet's decode time: the time the stream's timeline begins at
+/// (see `-avoid_negative_ts make_zero` in [`crate::ffmpeg::stream_args`]).
+pub async fn copy_stream_start(path: &Path, start: f64) -> Result<f64> {
+    if start <= 0.0 {
+        return Ok(0.0);
+    }
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-ss"])
+        .arg(format!("{start:.3}"))
+        .args(["-copyts", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-c",
+            "copy",
+            "-frames:v",
+            "1",
+            "-f",
+            "framecrc",
+            "-",
+        ])
+        .kill_on_drop(true)
+        .output()
+        .await
+        .context("running ffmpeg")?;
+    parse_first_dts(&String::from_utf8_lossy(&out.stdout))
+        .context("ffmpeg reported no video packet")
+}
+
+/// First packet's decode time from ffmpeg's `framecrc` output
+/// (`#tb 0: 1/1000` header, then `0, dts, pts, duration, size, crc` lines).
+fn parse_first_dts(framecrc: &str) -> Option<f64> {
+    let tb = framecrc
+        .lines()
+        .find_map(|l| l.strip_prefix("#tb 0:"))
+        .and_then(|r| {
+            let (n, d) = r.trim().split_once('/')?;
+            Some(n.trim().parse::<f64>().ok()? / d.trim().parse::<f64>().ok()?)
+        })?;
+    let line = framecrc
+        .lines()
+        .find(|l| !l.starts_with('#') && !l.trim().is_empty())?;
+    let dts: f64 = line.split(',').nth(1)?.trim().parse().ok()?;
+    Some(dts * tb)
+}
+
 pub fn parse(json: &[u8], extension: &str) -> Result<MediaInfo> {
     let out: Output = serde_json::from_slice(json).context("parsing ffprobe output")?;
     let format = out.format.as_ref();
@@ -235,6 +288,15 @@ mod tests {
         assert_eq!(info.audio_tracks[1].index, 1);
         assert!(info.subtitle_tracks[0].text_based);
         assert!(!info.subtitle_tracks[1].text_based);
+    }
+
+    #[test]
+    fn framecrc_first_dts() {
+        let out = "#tb 0: 1/1000\n#media_type 0: video\n#codec_id 0: h264\n#dimensions 0: 1920x804\n\
+                   #sar 0: 1/1\n#stream#, dts,    pts, duration,     size, hash\n\
+                   0,     597625,     597708,       42,    81920, 0x1234abcd, F=0x1\n";
+        assert_eq!(parse_first_dts(out), Some(597.625));
+        assert_eq!(parse_first_dts("#tb 0: 1/1000\n"), None);
     }
 
     #[test]
