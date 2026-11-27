@@ -100,7 +100,7 @@ automatically. A manual address field exists for networks that block multicast a
 ## UI development
 
 ```sh
-cargo run -p reelhouse-server        # API on :7480
+cargo run -p reelhouse-server -- run # API on :7480, in this terminal
 pnpm web:dev                         # UI on http://localhost:5480, /api proxied to :7480
 pnpm check                           # Vite+ format/lint/type-check, then svelte-check
 pnpm fix                             # apply formatting and lint fixes
