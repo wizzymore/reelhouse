@@ -601,7 +601,16 @@ mod tests {
         assert!(!hls.contains("-copyts"));
         assert!(hls.contains("-c:v copy -tag:v hvc1"));
         assert!(hls.contains("-hls_segment_type fmp4"));
-        assert!(hls.ends_with("-hls_segment_filename /tmp/s1/seg%05d.m4s /tmp/s1/index.m3u8"));
+        // Joined with the platform's separator (`\` on Windows).
+        let (seg, index) = (
+            Path::new("/tmp/s1").join("seg%05d.m4s"),
+            Path::new("/tmp/s1").join("index.m3u8"),
+        );
+        assert!(hls.ends_with(&format!(
+            "-hls_segment_filename {} {}",
+            seg.display(),
+            index.display()
+        )));
     }
 
     #[test]

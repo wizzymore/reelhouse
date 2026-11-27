@@ -79,13 +79,16 @@ fn pnpm() -> Command {
 }
 
 /// `target/<profile>` (or `target/<triple>/<profile>`): the directory the
-/// binary lands in. OUT_DIR is `<that>/build/<pkg>-<hash>/out`.
+/// binary lands in. OUT_DIR is inside its `build/` folder, as
+/// `build/<pkg>-<hash>/out` (Cargo < 1.98) or `build/<pkg>/<hash>/out`
+/// (newer), so look for that folder rather than counting levels.
 fn profile_dir() -> PathBuf {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     out.ancestors()
-        .nth(3)
+        .find(|p| p.file_name().is_some_and(|n| n == "build"))
+        .and_then(Path::parent)
         .map(Path::to_path_buf)
-        .expect("unexpected OUT_DIR layout")
+        .unwrap_or_else(|| panic!("unexpected OUT_DIR layout: {}", out.display()))
 }
 
 fn run(cmd: &mut Command, what: &str) {

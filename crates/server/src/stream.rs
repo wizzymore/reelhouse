@@ -10,7 +10,7 @@ use api_types::{
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use media::ffmpeg::StreamOutput;
@@ -146,18 +146,14 @@ pub async fn serve_file(path: PathBuf, req: Request) -> Response {
     let m4b = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("m4b"));
-    match ServeFile::new(path).oneshot(req).await {
-        Ok(mut res) => {
-            if m4b {
-                res.headers_mut().insert(
-                    header::CONTENT_TYPE,
-                    header::HeaderValue::from_static("audio/mp4"),
-                );
-            }
-            res.into_response()
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    // ServeFile never fails (its error type is `Infallible`); I/O errors
+    // come back as responses.
+    let Ok(mut res) = ServeFile::new(path).oneshot(req).await;
+    if m4b {
+        res.headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/mp4"));
     }
+    res.into_response()
 }
 
 pub async fn original_file(
