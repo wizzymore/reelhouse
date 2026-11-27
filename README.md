@@ -104,6 +104,30 @@ serves the latest _published_ GitHub release of this repo). Nothing installs wit
   newer version. The public key is in `client/src-tauri/tauri.conf.json`; CI signs with the
   `TAURI_SIGNING_PRIVATE_KEY` secret.
 
+#### The updater signing key
+
+The desktop app only installs updates signed with the private key matching the public key it shipped with. **If
+the key is lost, installed apps can never be updated again** (users would have to reinstall by hand), so it's
+kept in three places, and never in this repository:
+
+- 1Password: **Development** vault → **Reelhouse updater signing key (Tauri)**, with the `private key` and
+  `public key` files attached. The key has an empty password.
+- GitHub: the repository secret `TAURI_SIGNING_PRIVATE_KEY`, which CI uses. Secrets can't be read back, so this is
+  not a backup.
+- Locally: `~/.tauri/reelhouse-updater.key` (+ `.pub`). Only needed to sign updates outside CI.
+
+Restore it from 1Password, or put it back into GitHub (e.g. for a new repository):
+
+```sh
+mkdir -p ~/.tauri
+op read -n "op://Development/Reelhouse updater signing key (Tauri)/private key" > ~/.tauri/reelhouse-updater.key
+op read -n "op://Development/Reelhouse updater signing key (Tauri)/public key" > ~/.tauri/reelhouse-updater.key.pub
+gh secret set TAURI_SIGNING_PRIVATE_KEY -R wizzymore/reelhouse < ~/.tauri/reelhouse-updater.key
+```
+
+Don't generate a new key unless the old one is truly gone: apps signed against the old public key would reject
+every update signed with a new one.
+
 ### Release packages (GitHub Actions)
 
 `.github/workflows/package.yml` builds installable packages for **macOS and Windows** (Linux later). Run it from
