@@ -1,12 +1,13 @@
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import tailwindcss from "@tailwindcss/vite";
 
 // In the browser the UI talks to the server on the same origin. During
 // development, Vite proxies /api to a locally running server.
 const server = process.env.REELHOUSE_DEV_SERVER ?? "http://localhost:7480";
 
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [tailwindcss(), svelte()],
   server: {
     port: 5480,
     strictPort: true,

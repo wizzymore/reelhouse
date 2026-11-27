@@ -6,6 +6,7 @@
   import { detectCaps } from "../caps";
   import { bytes, duration, episodeLabel, resolution, runtime } from "../format";
   import { href } from "../router.svelte";
+  import { Badge, Button, Card, DescriptionList, Select } from "../lib/ui";
   import { live } from "../store.svelte";
 
   let { id }: { id: number } = $props();
@@ -58,46 +59,48 @@
   };
 </script>
 
-{#if error}<p class="error">{error}</p>{/if}
+{#if error}<p class="text-danger">{error}</p>{/if}
 {#if item}
-  <div class="layout">
-    <div class="poster">
-      {#if item.has_thumbnail}<img src={thumbUrl(item.id)} alt="" />{/if}
+  <div class="grid items-start gap-8 min-[900px]:grid-cols-[minmax(260px,480px)_1fr]">
+    <div class="aspect-video overflow-hidden rounded-[10px] bg-surface-3">
+      {#if item.has_thumbnail}<img class="block size-full object-cover" src={thumbUrl(item.id)} alt="" />{/if}
     </div>
-    <div class="details">
+    <div class="grid min-w-0 gap-3.5">
       {#if item.kind === "episode" && item.show_title}
-        <a class="muted" href={href({ name: "show", library: item.library_id, show: item.show_title })}>{item.show_title} · {episodeLabel(item)}</a>
+        <a class="text-muted hover:text-fg" href={href({ name: "show", library: item.library_id, show: item.show_title })}>
+          {item.show_title} · {episodeLabel(item)}
+        </a>
       {/if}
-      <h1>{item.title}</h1>
-      <div class="row muted">
+      <h1 class="m-0">{item.title}</h1>
+      <div class="flex flex-wrap items-center gap-2.5 text-muted">
         {#if item.year}<span>{item.year}</span>{/if}
         <span>{runtime(item.info?.duration_secs)}</span>
-        {#if resolution(item)}<span class="badge">{resolution(item)}</span>{/if}
-        {#if item.info?.video?.hdr}<span class="badge">HDR</span>{/if}
-        {#if item.progress?.watched}<span class="badge">Watched</span>{/if}
+        {#if resolution(item)}<Badge>{resolution(item)}</Badge>{/if}
+        {#if item.info?.video?.hdr}<Badge>HDR</Badge>{/if}
+        {#if item.progress?.watched}<Badge>Watched</Badge>{/if}
       </div>
 
-      <div class="row actions">
+      <div class="my-1.5 flex flex-wrap items-center gap-2.5">
         {#if resumeAt}
-          <a class="button primary" href={href({ name: "play", id })}>▶ Resume from {duration(resumeAt)}</a>
-          <a class="button" href={href({ name: "play", id, from: 0 })}>Start over</a>
+          <Button variant="primary" href={href({ name: "play", id })}>▶ Resume from {duration(resumeAt)}</Button>
+          <Button href={href({ name: "play", id, from: 0 })}>Start over</Button>
         {:else}
-          <a class="button primary" href={href({ name: "play", id })}>▶ Play</a>
+          <Button variant="primary" href={href({ name: "play", id })}>▶ Play</Button>
         {/if}
-        <button onclick={() => setWatched(!item?.progress?.watched)}>
+        <Button onclick={() => setWatched(!item?.progress?.watched)}>
           {item.progress?.watched ? "Mark unwatched" : "Mark watched"}
-        </button>
+        </Button>
       </div>
 
       {#if decision}
-        <p class="small muted">
+        <p class="text-sm text-muted">
           On this device: <strong>{modeLabel[decision.mode]}</strong> — {decision.reason}
         </p>
       {/if}
 
-      <div class="card">
+      <Card>
         <h2>File</h2>
-        <dl>
+        <DescriptionList>
           <dt>Name</dt><dd>{item.file_name}</dd>
           <dt>Size</dt><dd>{bytes(item.size)}</dd>
           {#if item.info}
@@ -124,50 +127,36 @@
               {:else}none{/each}
             </dd>
           {/if}
-        </dl>
-      </div>
+        </DescriptionList>
+      </Card>
 
-      <div class="card">
-        <h2>Optimized version</h2>
-        <p class="muted small">
+      <Card class="grid justify-items-start gap-2.5">
+        <h2 class="m-0">Optimized version</h2>
+        <p class="text-sm text-muted">
           A pre-converted copy that plays directly on any device, with no live transcoding. The original is untouched.
         </p>
         {#if item.optimized}
-          <p>
-            <span class="badge">{item.optimized.profile === "h264_aac" ? "H.264 / AAC" : "AV1 / Opus"}</span>
+          <p class="flex items-center gap-2">
+            <Badge>{item.optimized.profile === "h264_aac" ? "H.264 / AAC" : "AV1 / Opus"}</Badge>
             {bytes(item.optimized.size)}
           </p>
-          <button class="danger" onclick={removeOptimized}>Delete optimized copy</button>
+          <Button variant="danger" onclick={removeOptimized}>Delete optimized copy</Button>
         {:else if job}
-          <div class="row">
-            <progress max="1" value={job.progress}></progress>
-            <span class="small">{Math.round(job.progress * 100)}% {job.status === "queued" ? "(queued)" : ""}</span>
-            <button onclick={() => api.cancelJob(job.id)}>Cancel</button>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <progress class="w-60" max="1" value={job.progress}></progress>
+            <span class="text-sm">{Math.round(job.progress * 100)}% {job.status === "queued" ? "(queued)" : ""}</span>
+            <Button onclick={() => api.cancelJob(job.id)}>Cancel</Button>
           </div>
         {:else}
-          <div class="row">
-            <select bind:value={profile}>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <Select bind:value={profile}>
               <option value="h264_aac">H.264 / AAC (MP4): Chrome, Edge, Safari, Firefox</option>
               <option value="av1_opus">AV1 / Opus (WebM): any Chromium incl. desktop app, Firefox</option>
-            </select>
-            <button onclick={optimize}>Optimize</button>
+            </Select>
+            <Button onclick={optimize}>Optimize</Button>
           </div>
         {/if}
-      </div>
+      </Card>
     </div>
   </div>
 {/if}
-
-<style>
-  .layout { display: grid; grid-template-columns: minmax(260px, 480px) 1fr; gap: 32px; align-items: start; }
-  @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
-  .poster { aspect-ratio: 16/9; border-radius: var(--radius); overflow: hidden; background: var(--bg-3); }
-  .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .details { display: grid; gap: 14px; min-width: 0; }
-  .details h1 { margin: 0; }
-  .actions { margin: 6px 0; }
-  dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
-  dt { color: var(--muted); }
-  dd { margin: 0; word-break: break-word; }
-  progress { width: 240px; accent-color: var(--accent); }
-</style>

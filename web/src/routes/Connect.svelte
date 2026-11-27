@@ -2,6 +2,7 @@
   // Desktop only: find servers on the LAN and pair with one.
   import type { DiscoveredServer } from "../api/gen/DiscoveredServer";
   import { discover, probe, reachableUrl, savedServer, useServer } from "../platform";
+  import { Button, Card, Input } from "../lib/ui";
 
   let { onconnected }: { onconnected: () => void } = $props();
 
@@ -51,45 +52,36 @@
   search();
 </script>
 
-<div class="wrap">
+<div class="mx-auto my-[12vh] grid max-w-[560px] gap-4 px-6">
   <h1>Find your media server</h1>
-  <p class="muted">Looking for Reelhouse servers on your network…</p>
+  <p class="text-muted">Looking for Reelhouse servers on your network…</p>
 
-  <div class="list">
+  <div class="grid gap-2.5">
     {#each servers as s (s.id)}
-      <button class="server" onclick={() => pick(s)}>
+      <Button class="grid justify-stretch gap-0.5 px-4 py-3.5 text-left hover:border-accent" onclick={() => pick(s)}>
         <strong>{s.name}</strong>
-        <span class="muted small">{s.urls[0]} · v{s.version}{s.id === current?.id ? " · current" : ""}</span>
-      </button>
+        <span class="text-sm text-muted">{s.urls[0]} · v{s.version}{s.id === current?.id ? " · current" : ""}</span>
+      </Button>
     {:else}
-      <div class="muted card">{searching ? "Searching…" : "No servers found yet."}</div>
+      <Card class="text-muted">{searching ? "Searching…" : "No servers found yet."}</Card>
     {/each}
   </div>
 
-  <div class="row">
-    <button onclick={search} disabled={searching}>{searching ? "Searching…" : "Search again"}</button>
+  <div>
+    <Button onclick={search} disabled={searching}>{searching ? "Searching…" : "Search again"}</Button>
   </div>
 
-  {#if error}<p class="error">{error}</p>{/if}
+  {#if error}<p class="text-danger">{error}</p>{/if}
 
   <details>
-    <summary class="muted small">Server not showing up?</summary>
-    <p class="muted small">
+    <summary class="cursor-pointer text-sm text-muted">Server not showing up?</summary>
+    <p class="mt-2 text-sm text-muted">
       Discovery uses mDNS and a UDP broadcast, which some routers or firewalls block. You can enter the server's
       address instead.
     </p>
-    <form class="row" onsubmit={connectManual}>
-      <input bind:value={manual} placeholder="192.168.1.20:7480" />
-      <button type="submit">Connect</button>
+    <form class="mt-2 flex gap-2.5" onsubmit={connectManual}>
+      <Input class="flex-1" bind:value={manual} placeholder="192.168.1.20:7480" />
+      <Button type="submit">Connect</Button>
     </form>
   </details>
 </div>
-
-<style>
-  .wrap { max-width: 560px; margin: 12vh auto; padding: 0 24px; display: grid; gap: 16px; }
-  .list { display: grid; gap: 10px; }
-  .server { display: grid; text-align: left; gap: 2px; padding: 14px 16px; justify-content: stretch; }
-  .server:hover { border-color: var(--accent); }
-  details form { margin-top: 8px; }
-  details input { flex: 1; }
-</style>

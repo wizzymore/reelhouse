@@ -1,7 +1,9 @@
 <script lang="ts">
   import { api, thumbUrl } from "../api/client";
   import type { MediaItem } from "../api/gen/MediaItem";
-  import Card from "../components/Card.svelte";
+  import MediaCard from "../components/MediaCard.svelte";
+  import MediaGrid from "../components/MediaGrid.svelte";
+  import { Badge, Input, Select } from "../lib/ui";
   import { href } from "../router.svelte";
   import { live } from "../store.svelte";
 
@@ -53,47 +55,41 @@
   });
 </script>
 
-<div class="row head">
-  <h1>{lib?.name ?? "Library"}</h1>
-  <span class="muted">{lib?.kind === "shows" ? `${shows.length} shows` : `${visible.length} movies`}</span>
-  <div class="spacer"></div>
-  <input placeholder="Filter" bind:value={filter} />
-  <select bind:value={sort}>
+<div class="mb-5 flex flex-wrap items-center gap-2.5">
+  <h1 class="m-0">{lib?.name ?? "Library"}</h1>
+  <span class="text-muted">{lib?.kind === "shows" ? `${shows.length} shows` : `${visible.length} movies`}</span>
+  <div class="flex-1"></div>
+  <Input placeholder="Filter" bind:value={filter} />
+  <Select bind:value={sort}>
     <option value="title">Title</option>
     <option value="added">Recently added</option>
     {#if lib?.kind !== "shows"}<option value="year">Year</option>{/if}
-  </select>
+  </Select>
 </div>
 
 {#if loaded && items.length === 0}
-  <p class="muted">Nothing here yet. If a scan is running, items will appear as they are found.</p>
+  <p class="text-muted">Nothing here yet. If a scan is running, items will appear as they are found.</p>
 {:else if lib?.kind === "shows"}
-  <div class="grid">
+  <MediaGrid>
     {#each shows as s (s.name)}
-      <a class="show" href={href({ name: "show", library: id, show: s.name })}>
-        <div class="thumb">
-          {#if s.cover?.has_thumbnail}<img src={thumbUrl(s.cover.id)} alt="" loading="lazy" />{/if}
-          {#if s.unwatched}<span class="count">{s.unwatched}</span>{/if}
+      <a class="group" href={href({ name: "show", library: id, show: s.name })}>
+        <div class="relative aspect-video overflow-hidden rounded-[10px] border border-line bg-surface-3 group-hover:border-accent">
+          {#if s.cover?.has_thumbnail}
+            <img class="block size-full object-cover" src={thumbUrl(s.cover.id)} alt="" loading="lazy" />
+          {/if}
+          {#if s.unwatched}
+            <Badge variant="accent" class="absolute top-2 right-2 text-xs">{s.unwatched}</Badge>
+          {/if}
         </div>
-        <div class="title">{s.name}</div>
-        <div class="muted small">{s.seasons} season{s.seasons > 1 ? "s" : ""} · {s.episodes.length} episodes</div>
+        <div class="mt-2 font-semibold">{s.name}</div>
+        <div class="text-sm text-muted">{s.seasons} season{s.seasons > 1 ? "s" : ""} · {s.episodes.length} episodes</div>
       </a>
     {/each}
-  </div>
+  </MediaGrid>
 {:else}
-  <div class="grid">
+  <MediaGrid>
     {#each visible as item (item.id)}
-      <Card {item} />
+      <MediaCard {item} />
     {/each}
-  </div>
+  </MediaGrid>
 {/if}
-
-<style>
-  .head { margin-bottom: 20px; }
-  .head h1 { margin: 0; }
-  .thumb { position: relative; aspect-ratio: 16/9; border-radius: var(--radius); overflow: hidden; background: var(--bg-3); border: 1px solid var(--line); }
-  .show:hover .thumb { border-color: var(--accent); }
-  img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .count { position: absolute; top: 8px; right: 8px; background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 0.75rem; padding: 2px 8px; border-radius: 999px; }
-  .title { margin-top: 8px; font-weight: 600; }
-</style>

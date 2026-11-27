@@ -1,7 +1,9 @@
 <script lang="ts">
   import { api } from "../api/client";
   import type { HomeResponse } from "../api/gen/HomeResponse";
-  import Card from "../components/Card.svelte";
+  import MediaCard from "../components/MediaCard.svelte";
+  import MediaGrid from "../components/MediaGrid.svelte";
+  import { Button, Card } from "../lib/ui";
   import { href } from "../router.svelte";
   import { live } from "../store.svelte";
 
@@ -15,39 +17,37 @@
 </script>
 
 {#if error}
-  <p class="error">{error}</p>
+  <p class="text-danger">{error}</p>
 {:else if data}
-  {#if live.libraries.length === 0}
-    <div class="card empty">
-      <h2>Welcome to Reelhouse</h2>
-      <p class="muted">Add a folder with movies or shows to get started.</p>
-      <a class="button primary" href={href({ name: "settings" })}>Add a library</a>
-    </div>
-  {/if}
+  <div class="space-y-8">
+    {#if live.libraries.length === 0}
+      <Card class="grid max-w-[520px] justify-items-start gap-2">
+        <h2>Welcome to Reelhouse</h2>
+        <p class="text-muted">Add a folder with movies or shows to get started.</p>
+        <Button variant="primary" href={href({ name: "settings" })}>Add a library</Button>
+      </Card>
+    {/if}
 
-  {#if data.continue_watching.length}
-    <section>
-      <h2>Continue watching</h2>
-      <div class="shelf">
-        {#each data.continue_watching as item (item.id)}
-          <Card {item} link={href({ name: "play", id: item.id })} />
-        {/each}
-      </div>
-    </section>
-  {/if}
+    {#if data.continue_watching.length}
+      <section>
+        <h2>Continue watching</h2>
+        <MediaGrid layout="shelf">
+          {#each data.continue_watching as item (item.id)}
+            <MediaCard {item} link={href({ name: "play", id: item.id })} />
+          {/each}
+        </MediaGrid>
+      </section>
+    {/if}
 
-  {#if data.recently_added.length}
-    <section>
-      <h2>Recently added</h2>
-      <div class="shelf">
-        {#each data.recently_added as item (item.id)}
-          <Card {item} />
-        {/each}
-      </div>
-    </section>
-  {/if}
+    {#if data.recently_added.length}
+      <section>
+        <h2>Recently added</h2>
+        <MediaGrid layout="shelf">
+          {#each data.recently_added as item (item.id)}
+            <MediaCard {item} />
+          {/each}
+        </MediaGrid>
+      </section>
+    {/if}
+  </div>
 {/if}
-
-<style>
-  .empty { max-width: 520px; display: grid; gap: 8px; justify-items: start; }
-</style>

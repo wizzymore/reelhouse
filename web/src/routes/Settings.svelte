@@ -4,6 +4,7 @@
   import type { ServerStatus } from "../api/gen/ServerStatus";
   import { detectCaps, setMaxHeight } from "../caps";
   import FolderPicker from "../components/FolderPicker.svelte";
+  import { Badge, Button, Card, DescriptionList, Input, Select } from "../lib/ui";
   import { forgetServer, isDesktop, savedServer } from "../platform";
   import { go } from "../router.svelte";
   import { live, refreshLibraries } from "../store.svelte";
@@ -65,122 +66,112 @@
 
   const statusLabel: Record<string, string> = { queued: "Queued", running: "Running", done: "Done", failed: "Failed", cancelled: "Cancelled" };
 </script>
-
 <h1>Settings</h1>
 
-<div class="cols">
-  <section class="card">
-    <h2>Libraries</h2>
+<div class="grid grid-cols-[repeat(auto-fit,minmax(420px,1fr))] items-start gap-5">
+  <Card section class="grid gap-3">
+    <h2 class="m-0">Libraries</h2>
     {#each live.libraries as lib (lib.id)}
-      <div class="lib row">
-        <div>
-          <strong>{lib.name}</strong> <span class="badge">{lib.kind}</span>
-          <div class="muted small">{lib.path} · {lib.item_count} items</div>
+      <div class="flex flex-wrap items-center gap-2.5 border-b border-line py-2">
+        <div class="min-w-0">
+          <strong>{lib.name}</strong> <Badge>{lib.kind}</Badge>
+          <div class="text-sm break-all text-muted">{lib.path} · {lib.item_count} items</div>
         </div>
-        <div class="spacer"></div>
-        <button onclick={() => api.scanLibrary(lib.id)}>Rescan</button>
-        <button class="danger" onclick={() => removeLibrary(lib.id, lib.name)}>Remove</button>
+        <div class="flex-1"></div>
+        <Button onclick={() => api.scanLibrary(lib.id)}>Rescan</Button>
+        <Button variant="danger" onclick={() => removeLibrary(lib.id, lib.name)}>Remove</Button>
       </div>
     {/each}
 
     {#if adding}
-      <form class="add" onsubmit={addLibrary}>
-        <div class="row">
-          <input placeholder="Name (e.g. Movies)" bind:value={newName} />
-          <select bind:value={newKind}>
+      <form class="grid gap-2.5" onsubmit={addLibrary}>
+        <div class="flex flex-wrap gap-2.5">
+          <Input class="flex-1" placeholder="Name (e.g. Movies)" bind:value={newName} />
+          <Select bind:value={newKind}>
             <option value="movies">Movies</option>
             <option value="shows">TV shows</option>
-          </select>
+          </Select>
         </div>
-        <p class="muted small">Pick a folder on the server machine:</p>
+        <p class="text-sm text-muted">Pick a folder on the server machine:</p>
         <FolderPicker bind:value={newPath} />
-        {#if error}<p class="error small">{error}</p>{/if}
-        <div class="row">
-          <button class="primary" type="submit" disabled={!newPath}>Add library</button>
-          <button type="button" onclick={() => (adding = false)}>Cancel</button>
+        {#if error}<p class="text-sm text-danger">{error}</p>{/if}
+        <div class="flex gap-2.5">
+          <Button variant="primary" type="submit" disabled={!newPath}>Add library</Button>
+          <Button onclick={() => (adding = false)}>Cancel</Button>
         </div>
       </form>
     {:else}
-      <button class="primary" onclick={() => (adding = true)}>Add library</button>
+      <div><Button variant="primary" onclick={() => (adding = true)}>Add library</Button></div>
     {/if}
-  </section>
+  </Card>
 
-  <section class="card">
-    <h2>Server</h2>
+  <Card section class="grid gap-3">
+    <h2 class="m-0">Server</h2>
     {#if status}
-      <form class="row" onsubmit={(e) => (e.preventDefault(), saveName())}>
-        <input bind:value={name} />
-        <button type="submit" disabled={name === status.info.name}>Rename</button>
+      <form class="flex gap-2.5" onsubmit={(e) => (e.preventDefault(), saveName())}>
+        <Input class="flex-1" bind:value={name} />
+        <Button type="submit" disabled={name === status.info.name}>Rename</Button>
       </form>
-      <dl>
+      <DescriptionList>
         <dt>Version</dt><dd>{status.info.version}</dd>
         <dt>Address</dt><dd>{status.info.hostname}:{status.info.port}</dd>
         <dt>ffmpeg</dt><dd>{status.ffmpeg_version ?? "not found: install ffmpeg on the server"}</dd>
         <dt>Hardware encoding</dt><dd>{status.hw.selected}</dd>
-        <dt>Encoders</dt><dd class="small">{status.hw.working_encoders.join(", ") || "none"}</dd>
-        <dt>Data</dt><dd class="small">{status.data_dir}</dd>
+        <dt>Encoders</dt><dd class="text-sm">{status.hw.working_encoders.join(", ") || "none"}</dd>
+        <dt>Data</dt><dd class="text-sm">{status.data_dir}</dd>
         <dt>Optimize default</dt>
         <dd>
-          <select value={status.default_optimize_profile} onchange={saveProfile}>
+          <Select value={status.default_optimize_profile} onchange={saveProfile}>
             <option value="h264_aac">H.264 / AAC (MP4)</option>
             <option value="av1_opus">AV1 / Opus (WebM)</option>
-          </select>
+          </Select>
         </dd>
-      </dl>
+      </DescriptionList>
     {/if}
-  </section>
+  </Card>
 
-  <section class="card">
-    <h2>This device</h2>
-    <dl>
+  <Card section class="grid gap-3">
+    <h2 class="m-0">This device</h2>
+    <DescriptionList>
       {#if isDesktop}
         <dt>Server</dt>
-        <dd class="row">{savedServer()?.name} <span class="muted small">{savedServer()?.url}</span> <button onclick={switchServer}>Switch</button></dd>
+        <dd class="flex flex-wrap items-center gap-2.5">
+          {savedServer()?.name} <span class="text-sm text-muted">{savedServer()?.url}</span>
+          <Button size="sm" onclick={switchServer}>Switch</Button>
+        </dd>
       {/if}
       <dt>Decodes video</dt><dd>{caps.video_codecs.join(", ") || "none"}{caps.ten_bit ? " (10-bit ok)" : ""}</dd>
       <dt>Decodes audio</dt><dd>{caps.audio_codecs.join(", ") || "none"}</dd>
       <dt>Containers</dt><dd>{caps.containers.join(", ")}</dd>
       <dt>Max resolution</dt>
       <dd>
-        <select bind:value={maxHeight} onchange={changeMaxHeight}>
+        <Select bind:value={maxHeight} onchange={changeMaxHeight}>
           <option value="0">Original</option>
           <option value="2160">2160p</option>
           <option value="1080">1080p</option>
           <option value="720">720p</option>
-        </select>
+        </Select>
       </dd>
-    </dl>
-  </section>
+    </DescriptionList>
+  </Card>
 
-  <section class="card">
-    <h2>Tasks</h2>
+  <Card section class="grid gap-3">
+    <h2 class="m-0">Tasks</h2>
     {#each live.jobs as job (job.id)}
-      <div class="job">
-        <div class="row">
+      <div class="grid gap-1 border-b border-line py-2">
+        <div class="flex items-center gap-2.5">
           <span>{job.title}</span>
-          <div class="spacer"></div>
-          <span class="badge">{statusLabel[job.status]}</span>
+          <div class="flex-1"></div>
+          <Badge>{statusLabel[job.status]}</Badge>
           {#if job.status === "running" || job.status === "queued"}
-            <button class="small" onclick={() => api.cancelJob(job.id)}>Cancel</button>
+            <Button size="sm" onclick={() => api.cancelJob(job.id)}>Cancel</Button>
           {/if}
         </div>
-        {#if job.status === "running"}<progress max="1" value={job.progress}></progress>{/if}
-        {#if job.message}<div class="muted small">{job.message}</div>{/if}
+        {#if job.status === "running"}<progress class="w-full" max="1" value={job.progress}></progress>{/if}
+        {#if job.message}<div class="text-sm text-muted">{job.message}</div>{/if}
       </div>
     {:else}
-      <p class="muted">No tasks yet.</p>
+      <p class="text-muted">No tasks yet.</p>
     {/each}
-  </section>
+  </Card>
 </div>
-
-<style>
-  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 20px; align-items: start; }
-  .card { display: grid; gap: 12px; }
-  .lib { padding: 8px 0; border-bottom: 1px solid var(--line); }
-  .add { display: grid; gap: 10px; }
-  dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0; align-items: center; }
-  dt { color: var(--muted); }
-  dd { margin: 0; word-break: break-word; }
-  .job { padding: 8px 0; border-bottom: 1px solid var(--line); display: grid; gap: 4px; }
-  progress { width: 100%; accent-color: var(--accent); }
-</style>

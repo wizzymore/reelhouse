@@ -1,6 +1,7 @@
 <script lang="ts">
   import { connect, isDesktop } from "./platform";
   import { detectCaps } from "./caps";
+  import { Button } from "./lib/ui";
   import { router, go } from "./router.svelte";
   import { startLive } from "./store.svelte";
   import Nav from "./components/Nav.svelte";
@@ -40,13 +41,13 @@
 </script>
 
 {#if phase === "loading"}
-  <div class="center muted">Connecting…</div>
+  <div class="grid min-h-screen place-content-center text-muted">Connecting…</div>
 {:else if phase === "needs-server" || (isDesktop && route.name === "connect")}
   <Connect onconnected={onConnected} />
 {:else if phase === "error"}
-  <div class="center">
+  <div class="grid min-h-screen place-content-center gap-3 text-center">
     <p>Could not reach the server: {error}</p>
-    <button onclick={start}>Retry</button>
+    <Button class="justify-self-center" onclick={start}>Retry</Button>
   </div>
 {:else if route.name === "play"}
   {#key route.id}
@@ -54,7 +55,7 @@
   {/key}
 {:else}
   <Nav />
-  <main>
+  <main class="mx-auto max-w-[1600px] px-8 pt-6 pb-16">
     {#if route.name === "home"}
       <Home />
     {:else if route.name === "library"}

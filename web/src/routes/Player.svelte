@@ -6,6 +6,7 @@
   import { detectCaps } from "../caps";
   import { displayTitle, duration as fmt } from "../format";
   import { go } from "../router.svelte";
+  import { Button, Menu, MenuItem } from "../lib/ui";
 
   let { id, from = null }: { id: number; from?: number | null } = $props();
 
@@ -226,9 +227,15 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="player" class:hide={!controls} bind:this={root} onmousemove={poke} role="application">
+<div
+  class={["group/player fixed inset-0 overflow-hidden bg-black text-white", !controls && "controls-hidden cursor-none"]}
+  bind:this={root}
+  onmousemove={poke}
+  role="application"
+>
   <!-- svelte-ignore a11y_media_has_caption -->
   <video
+    class="block size-full bg-black"
     bind:this={video}
     bind:currentTime={cur}
     bind:paused
@@ -251,28 +258,44 @@
   </video>
 
   {#if cueLines.length}
-    <div class="subs" class:raised={controls} aria-live="polite">
-      {#each cueLines as line, i (i)}<span>{line}</span>{/each}
+    <!-- Sits above the seek bar and buttons while they're visible. -->
+    <div
+      class={[
+        "pointer-events-none absolute inset-x-[5%] flex flex-col items-center gap-[0.15em] text-center text-[clamp(18px,2.6vw,44px)] leading-tight transition-[bottom] duration-250",
+        controls ? "bottom-[130px]" : "bottom-[6%]",
+      ]}
+      aria-live="polite"
+    >
+      {#each cueLines as line, i (i)}
+        <span class="rounded bg-black/70 px-[0.4em] py-[0.05em] text-white [text-shadow:0_1px_2px_#000]">{line}</span>
+      {/each}
     </div>
   {/if}
 
-  {#if buffering && !error}<div class="spinner"></div>{/if}
+  {#if buffering && !error}
+    <div class="pointer-events-none absolute top-1/2 left-1/2 -m-6 size-12 animate-spin rounded-full border-4 border-white/20 border-t-accent"></div>
+  {/if}
   {#if error}
-    <div class="error-box">
+    <div class="absolute inset-0 grid place-content-center gap-3 bg-black/65 text-center">
       <p>{error}</p>
-      <button onclick={back}>Back</button>
+      <Button onclick={back}>Back</Button>
     </div>
   {/if}
 
-  <div class="top">
-    <button class="ghost" onclick={back}>← Back</button>
-    <div class="title">{item ? displayTitle(item) : ""}</div>
+  <div
+    class="absolute inset-x-0 top-0 flex items-center gap-4 bg-linear-to-b from-black/80 to-transparent px-6 py-4 transition-opacity duration-250 group-[.controls-hidden]/player:pointer-events-none group-[.controls-hidden]/player:opacity-0"
+  >
+    <Button variant="ghost" onclick={back}>← Back</Button>
+    <div class="text-lg font-semibold">{item ? displayTitle(item) : ""}</div>
   </div>
 
-  <div class="bottom">
-    <div class="seek">
+  <div
+    class="absolute inset-x-0 bottom-0 grid gap-1.5 bg-linear-to-t from-black/85 to-transparent px-6 py-4 transition-opacity duration-250 group-[.controls-hidden]/player:pointer-events-none group-[.controls-hidden]/player:opacity-0"
+  >
+    <div class="flex items-center gap-3 text-sm tabular-nums">
       <span>{fmt(scrub ?? position)}</span>
       <input
+        class="flex-1"
         type="range"
         min="0"
         max={total || 1}
@@ -286,103 +309,54 @@
       />
       <span>-{fmt(Math.max(0, total - (scrub ?? position)))}</span>
     </div>
-    <div class="row">
-      <button class="ghost big" onclick={toggle}>{paused ? "▶" : "❚❚"}</button>
-      <button class="ghost" onclick={() => seek(position - 10)}>−10s</button>
-      <button class="ghost" onclick={() => seek(position + 10)}>+10s</button>
-      <button class="ghost" onclick={() => (muted = !muted)}>{muted || volume === 0 ? "🔇" : "🔊"}</button>
-      <input class="vol" type="range" min="0" max="1" step="0.05" bind:value={volume} />
-      <div class="spacer"></div>
+    <div class="flex flex-wrap items-center gap-2.5">
+      <Button variant="ghost" class="w-12 text-xl" onclick={toggle}>{paused ? "▶" : "❚❚"}</Button>
+      <Button variant="ghost" onclick={() => seek(position - 10)}>−10s</Button>
+      <Button variant="ghost" onclick={() => seek(position + 10)}>+10s</Button>
+      <Button variant="ghost" onclick={() => (muted = !muted)}>{muted || volume === 0 ? "🔇" : "🔊"}</Button>
+      <input class="w-[100px]" type="range" min="0" max="1" step="0.05" bind:value={volume} />
+      <div class="flex-1"></div>
 
-      <div class="menu-wrap">
-        <button class="ghost" onclick={() => (menu = menu === "subs" ? null : "subs")}>Subtitles</button>
+      <div class="relative">
+        <Button variant="ghost" onclick={() => (menu = menu === "subs" ? null : "subs")}>Subtitles</Button>
         {#if menu === "subs"}
-          <div class="menu">
-            <button class:on={subIndex === null} onclick={() => ((subIndex = null), (menu = null))}>Off</button>
+          <Menu>
+            <MenuItem selected={subIndex === null} onclick={() => ((subIndex = null), (menu = null))}>Off</MenuItem>
             {#each decision?.subtitles ?? [] as s (s.index)}
-              <button class:on={subIndex === s.index} onclick={() => ((subIndex = s.index), (menu = null))}>{s.label}</button>
+              <MenuItem selected={subIndex === s.index} onclick={() => ((subIndex = s.index), (menu = null))}>{s.label}</MenuItem>
             {/each}
-          </div>
+          </Menu>
         {/if}
       </div>
 
       {#if (item?.info?.audio_tracks.length ?? 0) > 1}
-        <div class="menu-wrap">
-          <button class="ghost" onclick={() => (menu = menu === "audio" ? null : "audio")}>Audio</button>
+        <div class="relative">
+          <Button variant="ghost" onclick={() => (menu = menu === "audio" ? null : "audio")}>Audio</Button>
           {#if menu === "audio"}
-            <div class="menu">
+            <Menu>
               {#each item?.info?.audio_tracks ?? [] as a (a.index)}
-                <button class:on={audioTrack === a.index} onclick={() => switchAudio(a.index)}>
+                <MenuItem selected={audioTrack === a.index} onclick={() => switchAudio(a.index)}>
                   {a.title ?? a.language ?? `Track ${a.index + 1}`} · {a.codec} {a.channels}ch
-                </button>
+                </MenuItem>
               {/each}
-            </div>
+            </Menu>
           {/if}
         </div>
       {/if}
 
-      <div class="menu-wrap">
-        <button class="ghost" onclick={() => (menu = menu === "info" ? null : "info")}>Info</button>
+      <div class="relative">
+        <Button variant="ghost" onclick={() => (menu = menu === "info" ? null : "info")}>Info</Button>
         {#if menu === "info" && decision}
-          <div class="menu info">
+          <Menu class="min-w-80 gap-1.5 p-3 text-[0.85rem]">
             <strong>{modeLabel[decision.mode]}</strong>
             <span>{decision.reason}</span>
             <span>{decision.container} · {decision.video_codec} · {decision.audio_codec || "no audio"}</span>
-            <span class="muted">Client decodes: {detectCaps().video_codecs.join(", ")} / {detectCaps().audio_codecs.join(", ")}</span>
-          </div>
+            <span class="text-muted">Client decodes: {detectCaps().video_codecs.join(", ")} / {detectCaps().audio_codecs.join(", ")}</span>
+          </Menu>
         {/if}
       </div>
 
-      <button class="ghost" onclick={fullscreen}>⛶</button>
+      <Button variant="ghost" onclick={fullscreen}>⛶</Button>
     </div>
   </div>
 </div>
-
-<style>
-  .player { position: fixed; inset: 0; background: #000; color: #fff; overflow: hidden; }
-  .player.hide { cursor: none; }
-  video { width: 100%; height: 100%; display: block; background: #000; }
-  .subs {
-    position: absolute; left: 5%; right: 5%; bottom: 6%;
-    display: flex; flex-direction: column; align-items: center; gap: 0.15em;
-    font-size: clamp(18px, 2.6vw, 44px); line-height: 1.25; text-align: center;
-    pointer-events: none; transition: bottom 0.25s;
-  }
-  /* Clear the seek bar and buttons while they're visible. */
-  .subs.raised { bottom: 130px; }
-  .subs span {
-    background: #000b; color: #fff; padding: 0.05em 0.4em; border-radius: 4px;
-    text-shadow: 0 1px 2px #000;
-  }
-
-  .top, .bottom { position: absolute; left: 0; right: 0; padding: 16px 24px; transition: opacity 0.25s; }
-  .hide .top, .hide .bottom { opacity: 0; pointer-events: none; }
-  .top { top: 0; display: flex; align-items: center; gap: 16px; background: linear-gradient(#000c, transparent); }
-  .title { font-weight: 600; font-size: 1.1rem; }
-  .bottom { bottom: 0; background: linear-gradient(transparent, #000d); display: grid; gap: 6px; }
-  .seek { display: flex; align-items: center; gap: 12px; font-variant-numeric: tabular-nums; font-size: 0.9rem; }
-  .seek input { flex: 1; accent-color: var(--accent); }
-  .vol { width: 100px; accent-color: var(--accent); }
-  button.ghost { color: #fff; }
-  button.ghost:hover { background: #fff2; }
-  .big { font-size: 1.2rem; width: 48px; justify-content: center; }
-
-  .menu-wrap { position: relative; }
-  .menu {
-    position: absolute; bottom: 44px; right: 0; min-width: 220px; max-height: 50vh; overflow: auto;
-    display: grid; gap: 2px; padding: 6px; background: #15171ccc; backdrop-filter: blur(10px);
-    border: 1px solid #ffffff22; border-radius: 10px;
-  }
-  .menu button { background: transparent; border: none; color: #fff; justify-content: flex-start; text-align: left; }
-  .menu button:hover { background: #fff2; }
-  .menu button.on { color: var(--accent); font-weight: 600; }
-  .menu.info { padding: 12px; gap: 6px; min-width: 320px; font-size: 0.85rem; }
-
-  .spinner {
-    position: absolute; top: 50%; left: 50%; width: 48px; height: 48px; margin: -24px;
-    border: 4px solid #fff3; border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite;
-    pointer-events: none;
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .error-box { position: absolute; inset: 0; display: grid; place-content: center; gap: 12px; text-align: center; background: #000a; }
-</style>
