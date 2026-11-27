@@ -6,6 +6,7 @@
 
 mod api;
 mod autostart;
+mod dlna;
 mod hls;
 mod instance;
 mod jobs;

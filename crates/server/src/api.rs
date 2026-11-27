@@ -22,7 +22,7 @@ use crate::jobs;
 use crate::state::AppState;
 use crate::stream;
 
-pub struct ApiError(StatusCode, String);
+pub struct ApiError(pub StatusCode, pub String);
 
 impl ApiError {
     pub fn not_found(what: &str) -> Self {

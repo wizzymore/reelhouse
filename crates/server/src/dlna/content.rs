@@ -1,0 +1,436 @@
+//! What a DLNA client sees when it browses: Reelhouse's libraries as folders.
+//!
+//! ```text
+//! 0 (root)
+//! ├── recent                    Recently Added
+//! ├── lib:1                     Movies → item:…
+//! └── lib:2                     Shows
+//!     └── show:2:<hex name>     a show
+//!         └── season:2:<hex>:1  Season 1 → item:…
+//! ```
+
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+use api_types::{LibraryKind, MediaItem, MediaKind};
+use library::Db;
+
+use super::xml::escape;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectId {
+    Root,
+    Recent,
+    Library(i64),
+    Show { lib: i64, name: String },
+    Season { lib: i64, name: String, season: u32 },
+    Item(i64),
+}
+
+fn hex(s: &str) -> String {
+    s.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<String> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+impl ObjectId {
+    pub fn parse(s: &str) -> Option<Self> {
+        let parts: Vec<&str> = s.split(':').collect();
+        Some(match parts.as_slice() {
+            ["0"] => Self::Root,
+            ["recent"] => Self::Recent,
+            ["lib", id] => Self::Library(id.parse().ok()?),
+            ["show", lib, name] => Self::Show {
+                lib: lib.parse().ok()?,
+                name: unhex(name)?,
+            },
+            ["season", lib, name, season] => Self::Season {
+                lib: lib.parse().ok()?,
+                name: unhex(name)?,
+                season: season.parse().ok()?,
+            },
+            ["item", id] => Self::Item(id.parse().ok()?),
+            _ => return None,
+        })
+    }
+
+    pub fn to_id(&self) -> String {
+        match self {
+            Self::Root => "0".into(),
+            Self::Recent => "recent".into(),
+            Self::Library(id) => format!("lib:{id}"),
+            Self::Show { lib, name } => format!("show:{lib}:{}", hex(name)),
+            Self::Season { lib, name, season } => format!("season:{lib}:{}:{season}", hex(name)),
+            Self::Item(id) => format!("item:{id}"),
+        }
+    }
+}
+
+pub enum Entry {
+    Container {
+        id: ObjectId,
+        parent: String,
+        title: String,
+        child_count: usize,
+    },
+    Item {
+        parent: String,
+        title: String,
+        item: Box<MediaItem>,
+    },
+}
+
+const RECENT_COUNT: i64 = 50;
+
+fn show_name(i: &MediaItem) -> String {
+    i.show_title
+        .clone()
+        .unwrap_or_else(|| "Unknown show".into())
+}
+
+fn episode_code(i: &MediaItem) -> String {
+    match (i.season, i.episode) {
+        (Some(s), Some(e)) => format!("S{s:02}E{e:02}"),
+        (Some(s), None) => format!("S{s:02}"),
+        _ => String::new(),
+    }
+}
+
+/// Title shown inside its own folder.
+fn item_title(i: &MediaItem) -> String {
+    match i.kind {
+        MediaKind::Movie => match i.year {
+            Some(y) => format!("{} ({y})", i.title),
+            None => i.title.clone(),
+        },
+        MediaKind::Episode => match i.episode {
+            Some(e) => format!("{e}. {}", i.title),
+            None => i.title.clone(),
+        },
+    }
+}
+
+/// Title shown in mixed lists (Recently Added).
+fn full_title(i: &MediaItem) -> String {
+    match i.kind {
+        MediaKind::Movie => item_title(i),
+        MediaKind::Episode => format!("{} · {} {}", show_name(i), episode_code(i), i.title),
+    }
+}
+
+/// The folder an item lives in.
+fn canonical_parent(i: &MediaItem) -> ObjectId {
+    match i.kind {
+        MediaKind::Movie => ObjectId::Library(i.library_id),
+        MediaKind::Episode => ObjectId::Season {
+            lib: i.library_id,
+            name: show_name(i),
+            season: i.season.unwrap_or(0),
+        },
+    }
+}
+
+/// Shows of a library: name → season → episodes (in episode order).
+fn shows(db: &Db, lib: i64) -> Result<BTreeMap<String, BTreeMap<u32, Vec<MediaItem>>>> {
+    let mut out: BTreeMap<String, BTreeMap<u32, Vec<MediaItem>>> = BTreeMap::new();
+    for i in db.items(lib)? {
+        out.entry(show_name(&i))
+            .or_default()
+            .entry(i.season.unwrap_or(0))
+            .or_default()
+            .push(i);
+    }
+    Ok(out)
+}
+
+fn season_title(season: u32) -> String {
+    if season == 0 {
+        "Specials".into()
+    } else {
+        format!("Season {season}")
+    }
+}
+
+/// The object itself (BrowseMetadata). `None` if it doesn't exist.
+pub fn metadata(db: &Db, id: &ObjectId) -> Result<Option<Entry>> {
+    let container = |id: ObjectId, parent: String, title: String, child_count: usize| {
+        Some(Entry::Container {
+            id,
+            parent,
+            title,
+            child_count,
+        })
+    };
+    Ok(match id {
+        ObjectId::Root => container(
+            ObjectId::Root,
+            "-1".into(),
+            "Reelhouse".into(),
+            db.libraries()?.len() + 1,
+        ),
+        ObjectId::Recent => container(
+            ObjectId::Recent,
+            "0".into(),
+            "Recently Added".into(),
+            db.recently_added(RECENT_COUNT)?.len(),
+        ),
+        ObjectId::Library(lib) => match db.library(*lib)? {
+            Some(l) => {
+                let count = match l.kind {
+                    LibraryKind::Movies => l.item_count as usize,
+                    LibraryKind::Shows => shows(db, l.id)?.len(),
+                };
+                container(id.clone(), "0".into(), l.name, count)
+            }
+            None => None,
+        },
+        ObjectId::Show { lib, name } => shows(db, *lib)?.get(name).and_then(|seasons| {
+            container(
+                id.clone(),
+                ObjectId::Library(*lib).to_id(),
+                name.clone(),
+                seasons.len(),
+            )
+        }),
+        ObjectId::Season { lib, name, season } => shows(db, *lib)?
+            .get(name)
+            .and_then(|s| s.get(season))
+            .and_then(|eps| {
+                container(
+                    id.clone(),
+                    ObjectId::Show {
+                        lib: *lib,
+                        name: name.clone(),
+                    }
+                    .to_id(),
+                    season_title(*season),
+                    eps.len(),
+                )
+            }),
+        ObjectId::Item(item) => db.item(*item)?.map(|i| Entry::Item {
+            parent: canonical_parent(&i).to_id(),
+            title: item_title(&i),
+            item: Box::new(i),
+        }),
+    })
+}
+
+/// The object's children (BrowseDirectChildren). `None` if it doesn't exist.
+pub fn children(db: &Db, id: &ObjectId) -> Result<Option<Vec<Entry>>> {
+    let parent = id.to_id();
+    let items = |list: Vec<MediaItem>, title: fn(&MediaItem) -> String| -> Vec<Entry> {
+        list.into_iter()
+            .map(|i| Entry::Item {
+                parent: parent.clone(),
+                title: title(&i),
+                item: Box::new(i),
+            })
+            .collect()
+    };
+    Ok(Some(match id {
+        ObjectId::Root => {
+            let mut out = vec![];
+            for l in db.libraries()? {
+                if let Some(e) = metadata(db, &ObjectId::Library(l.id))? {
+                    out.push(e);
+                }
+            }
+            if let Some(e) = metadata(db, &ObjectId::Recent)? {
+                out.push(e);
+            }
+            out
+        }
+        ObjectId::Recent => items(db.recently_added(RECENT_COUNT)?, full_title),
+        ObjectId::Library(lib) => match db.library(*lib)? {
+            None => return Ok(None),
+            Some(l) if l.kind == LibraryKind::Movies => items(db.items(*lib)?, item_title),
+            Some(_) => shows(db, *lib)?
+                .into_iter()
+                .map(|(name, seasons)| Entry::Container {
+                    id: ObjectId::Show {
+                        lib: *lib,
+                        name: name.clone(),
+                    },
+                    parent: parent.clone(),
+                    title: name,
+                    child_count: seasons.len(),
+                })
+                .collect(),
+        },
+        ObjectId::Show { lib, name } => match shows(db, *lib)?.remove(name) {
+            None => return Ok(None),
+            Some(seasons) => seasons
+                .into_iter()
+                .map(|(season, eps)| Entry::Container {
+                    id: ObjectId::Season {
+                        lib: *lib,
+                        name: name.clone(),
+                        season,
+                    },
+                    parent: parent.clone(),
+                    title: season_title(season),
+                    child_count: eps.len(),
+                })
+                .collect(),
+        },
+        ObjectId::Season { lib, name, season } => {
+            match shows(db, *lib)?
+                .remove(name)
+                .and_then(|mut s| s.remove(season))
+            {
+                None => return Ok(None),
+                Some(eps) => items(eps, item_title),
+            }
+        }
+        ObjectId::Item(_) => vec![],
+    }))
+}
+
+/// MIME type for a container, as DLNA renderers expect it.
+pub fn mime(container: &str) -> &'static str {
+    match container {
+        "mkv" => "video/x-matroska",
+        "mp4" | "mov" => "video/mp4",
+        "webm" => "video/webm",
+        "avi" => "video/x-msvideo",
+        "ts" => "video/vnd.dlna.mpeg-tts",
+        "wmv" => "video/x-ms-wmv",
+        "flv" => "video/x-flv",
+        "mpeg" => "video/mpeg",
+        "ogg" => "video/ogg",
+        _ => "video/mpeg",
+    }
+}
+
+/// `DLNA.ORG_OP=01`: byte-range seeking supported. `FLAGS`: streaming
+/// transfer mode, background transfer, DLNA 1.5.
+pub const DLNA_FEATURES: &str =
+    "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000";
+
+fn duration(secs: f64) -> String {
+    let ms = (secs * 1000.0).round() as u64;
+    format!(
+        "{}:{:02}:{:02}.{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+/// DIDL-Lite document for these entries. `base` is e.g. `http://192.168.1.5:7480`.
+pub fn didl(entries: &[Entry], base: &str) -> String {
+    let mut x = String::from(
+        r#"<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">"#,
+    );
+    for e in entries {
+        match e {
+            Entry::Container {
+                id,
+                parent,
+                title,
+                child_count,
+            } => x.push_str(&format!(
+                r#"<container id="{}" parentID="{}" childCount="{child_count}" restricted="1" searchable="0"><dc:title>{}</dc:title><upnp:class>object.container.storageFolder</upnp:class></container>"#,
+                escape(&id.to_id()),
+                escape(parent),
+                escape(title),
+            )),
+            Entry::Item { parent, title, item } => {
+                let info = item.info.clone().unwrap_or_default();
+                let class = match item.kind {
+                    MediaKind::Movie => "object.item.videoItem.movie",
+                    MediaKind::Episode => "object.item.videoItem",
+                };
+                let mut res_attrs = format!(r#" size="{}""#, item.size);
+                if let Some(d) = info.duration_secs {
+                    res_attrs.push_str(&format!(r#" duration="{}""#, duration(d)));
+                }
+                if let Some(v) = &info.video {
+                    res_attrs.push_str(&format!(r#" resolution="{}x{}""#, v.width, v.height));
+                }
+                if let Some(b) = info.bitrate {
+                    // UPnP bitrate is in bytes per second.
+                    res_attrs.push_str(&format!(r#" bitrate="{}""#, b / 8));
+                }
+                x.push_str(&format!(
+                    r#"<item id="item:{id}" parentID="{parent}" restricted="1"><dc:title>{title}</dc:title><upnp:class>{class}</upnp:class>"#,
+                    id = item.id,
+                    parent = escape(parent),
+                    title = escape(title),
+                ));
+                if let Some(y) = item.year {
+                    x.push_str(&format!("<dc:date>{y}-01-01</dc:date>"));
+                }
+                if item.kind == MediaKind::Episode {
+                    x.push_str(&format!(
+                        "<upnp:seriesTitle>{}</upnp:seriesTitle>",
+                        escape(&show_name(item))
+                    ));
+                    if let Some(e) = item.episode {
+                        x.push_str(&format!("<upnp:episodeNumber>{e}</upnp:episodeNumber>"));
+                    }
+                    if let Some(s) = item.season {
+                        x.push_str(&format!("<upnp:episodeSeason>{s}</upnp:episodeSeason>"));
+                    }
+                }
+                if item.has_thumbnail {
+                    x.push_str(&format!(
+                        r#"<upnp:albumArtURI dlna:profileID="JPEG_TN">{base}/api/items/{}/thumbnail</upnp:albumArtURI>"#,
+                        item.id
+                    ));
+                }
+                x.push_str(&format!(
+                    r#"<res protocolInfo="http-get:*:{}:{DLNA_FEATURES}"{res_attrs}>{base}/dlna/media/{}</res></item>"#,
+                    mime(&info.container),
+                    item.id
+                ));
+            }
+        }
+    }
+    x.push_str("</DIDL-Lite>");
+    x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_ids_roundtrip() {
+        for id in [
+            ObjectId::Root,
+            ObjectId::Recent,
+            ObjectId::Library(3),
+            ObjectId::Show {
+                lib: 2,
+                name: "Tom & Jerry: Ünïcode".into(),
+            },
+            ObjectId::Season {
+                lib: 2,
+                name: "The Show".into(),
+                season: 4,
+            },
+            ObjectId::Item(99),
+        ] {
+            assert_eq!(ObjectId::parse(&id.to_id()), Some(id));
+        }
+        assert_eq!(ObjectId::parse("show:2:zz"), None);
+        assert_eq!(ObjectId::parse("nope"), None);
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(duration(5492.5), "1:31:32.500");
+        assert_eq!(duration(59.0), "0:00:59.000");
+    }
+}

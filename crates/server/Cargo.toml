@@ -33,6 +33,8 @@ uuid.workspace = true
 auto-launch = "0.6"
 open = "5"
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+socket2 = { version = "0.6", features = ["all"] }
+if-addrs.workspace = true
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tao = "0.38"

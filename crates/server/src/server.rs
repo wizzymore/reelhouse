@@ -17,7 +17,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::state::{AppState, Inner};
-use crate::{api, hls, jobs, watch};
+use crate::{api, dlna, hls, jobs, watch};
 
 /// Options shared by every way of running the server. They can go before or
 /// after the subcommand.
@@ -47,6 +47,10 @@ pub struct ServerOptions {
     /// Don't announce on the LAN (mDNS + UDP discovery).
     #[arg(long, global = true)]
     pub no_discovery: bool,
+
+    /// Don't act as a DLNA media server (for TVs' built-in media players).
+    #[arg(long, global = true, env = "REELHOUSE_NO_DLNA")]
+    pub no_dlna: bool,
 }
 
 impl ServerOptions {
@@ -80,6 +84,9 @@ impl ServerOptions {
         }
         if self.no_discovery {
             a.push("--no-discovery".into());
+        }
+        if self.no_dlna {
+            a.push("--no-dlna".into());
         }
         a
     }
@@ -166,9 +173,13 @@ pub async fn serve(
         jobs::enqueue_scan(&state, lib.id)?;
     }
 
-    let mut app = Router::new()
-        .nest("/api", api::router())
-        .with_state(state.clone());
+    let mut api = Router::new().nest("/api", api::router());
+    let mut ssdp = None;
+    if !opts.no_dlna {
+        api = api.nest("/dlna", dlna::router());
+        ssdp = Some(dlna::start(&info.id, opts.port, shutdown.clone()));
+    }
+    let mut app = api.with_state(state.clone());
     // The build script puts the UI in `web/` next to the binary; in the macOS
     // app bundle it lives in `Contents/Resources/web`.
     let web_dir = opts.web_dir.clone().or_else(|| {
@@ -217,10 +228,14 @@ pub async fn serve(
         // Connection info lets admin endpoints accept only local requests.
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal(shutdown))
+    .with_graceful_shutdown(shutdown_signal(shutdown.clone()))
     .await?;
     // Stop live transcodes now rather than leaving ffmpeg running.
     state.hls.stop_all().await;
+    // Let DLNA say goodbye so TVs drop us from their source lists.
+    if let Some(ssdp) = ssdp {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), ssdp).await;
+    }
     tracing::info!("stopped");
     Ok(())
 }
@@ -229,6 +244,11 @@ pub async fn serve(
 /// (what `kill`, launchd and systemd send). SIGHUP is ignored, so closing the
 /// terminal that started the server doesn't stop it.
 async fn shutdown_signal(token: CancellationToken) {
+    wait_for_shutdown(&token).await;
+    token.cancel();
+}
+
+async fn wait_for_shutdown(token: &CancellationToken) {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};

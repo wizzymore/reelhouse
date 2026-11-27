@@ -103,6 +103,21 @@ Data (database, thumbnails, optimized copies) lives in the platform data directo
 | TCP 7480  | HTTP API, UI and streams     |
 | UDP 5353  | mDNS discovery               |
 | UDP 47481 | Broadcast discovery fallback |
+| UDP 1900  | DLNA / SSDP discovery        |
+
+## Watching on a TV (DLNA)
+
+Reelhouse is also a **DLNA media server**, so TVs (LG, Samsung, Sony…), consoles and other DLNA players find it
+on the network without installing anything. On an LG TV it shows up as a source (e.g. **Home → Media Player**, or
+the input / connected-devices list) named after the server. Browse **Movies**, **Shows → show → season** or
+**Recently Added**, and play.
+
+The TV gets the **original file**, untouched, with byte-range seeking, and plays it with its own decoder: 4K, HDR10,
+Dolby Vision and Dolby Digital Plus work as well as the TV supports them. Subtitles inside the file are handled
+by the TV's player. Playback position and subtitle choices are the TV's own (not synced with Reelhouse).
+
+DLNA has no login: anyone on the network can browse it, as with the web UI. Turn it off with `--no-dlna` (or
+`REELHOUSE_NO_DLNA=1`). The code is in `crates/server/src/dlna/`.
 
 ## Run the desktop app
 
