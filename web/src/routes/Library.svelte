@@ -3,6 +3,7 @@
   import type { MediaItem } from "../api/gen/MediaItem";
   import MediaCard from "../components/MediaCard.svelte";
   import MediaGrid from "../components/MediaGrid.svelte";
+  import Albums from "../components/Albums.svelte";
   import { Badge, Input, Select } from "../lib/ui";
   import { href } from "../router.svelte";
   import { live } from "../store.svelte";
@@ -26,7 +27,12 @@
 
   const visible = $derived.by(() => {
     const f = filter.toLowerCase();
-    const list = items.filter((i) => !f || i.title.toLowerCase().includes(f) || i.show_title?.toLowerCase().includes(f));
+    const list = items.filter(
+      (i) =>
+        !f ||
+        [i.title, i.show_title, i.artist, i.album, i.album_artist].some((s) => s?.toLowerCase().includes(f)),
+    );
+    if (lib?.kind === "music" || lib?.kind === "audiobooks") return list; // grouped by <Albums>
     if (sort === "added") return [...list].sort((a, b) => b.added_at - a.added_at);
     if (sort === "year") return [...list].sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
     return list;
@@ -57,7 +63,15 @@
 
 <div class="mb-5 flex flex-wrap items-center gap-2.5">
   <h1 class="m-0">{lib?.name ?? "Library"}</h1>
-  <span class="text-muted">{lib?.kind === "shows" ? `${shows.length} shows` : `${visible.length} movies`}</span>
+  <span class="text-muted"
+    >{lib?.kind === "shows"
+      ? `${shows.length} shows`
+      : lib?.kind === "music"
+        ? `${visible.length} songs`
+        : lib?.kind === "audiobooks"
+          ? `${new Set(visible.map((t) => `${t.album_artist}\u001f${t.album}`)).size} books`
+        : `${visible.length} movies`}</span
+  >
   <div class="flex-1"></div>
   <Input placeholder="Filter" bind:value={filter} />
   <Select bind:value={sort}>
@@ -69,6 +83,8 @@
 
 {#if loaded && items.length === 0}
   <p class="text-muted">Nothing here yet. If a scan is running, items will appear as they are found.</p>
+{:else if lib?.kind === "music" || lib?.kind === "audiobooks"}
+  <Albums tracks={visible} {sort} books={lib.kind === "audiobooks"} />
 {:else if lib?.kind === "shows"}
   <MediaGrid>
     {#each shows as s (s.name)}

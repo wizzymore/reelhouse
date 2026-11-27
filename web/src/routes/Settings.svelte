@@ -91,6 +91,8 @@
           <Select bind:value={newKind}>
             <option value="movies">Movies</option>
             <option value="shows">TV shows</option>
+            <option value="music">Music</option>
+            <option value="audiobooks">Audiobooks</option>
           </Select>
         </div>
         <p class="text-sm text-muted">Pick a folder on the server machine:</p>

@@ -5,6 +5,7 @@
 import type { ClientCaps } from "./api/gen/ClientCaps";
 
 const video = document.createElement("video");
+const audio = document.createElement("audio");
 
 function supports(type: string): boolean {
   if (typeof MediaSource !== "undefined" && MediaSource.isTypeSupported?.(type)) return true;
@@ -25,6 +26,7 @@ const AUDIO: Record<string, string[]> = {
   opus: ['audio/webm; codecs="opus"', 'audio/mp4; codecs="opus"'],
   vorbis: ['audio/webm; codecs="vorbis"'],
   flac: ['audio/mp4; codecs="flac"', "audio/flac"],
+  alac: ['audio/mp4; codecs="alac"'],
   ac3: ['audio/mp4; codecs="ac-3"'],
   eac3: ['audio/mp4; codecs="ec-3"'],
 };
@@ -39,6 +41,18 @@ function isChromium(): boolean {
   // `userAgentData` only exists in Chromium; the UA check covers older versions.
   return "userAgentData" in navigator || /\b(Chrome|Chromium)\//.test(navigator.userAgent);
 }
+
+// Audio-only files the <audio> element opens directly (music). "maybe" is the
+// usual answer for these, so anything but "" counts.
+const AUDIO_CONTAINERS: Record<string, string[]> = {
+  mp3: ["audio/mpeg"],
+  flac: ["audio/flac", "audio/x-flac"],
+  ogg: ['audio/ogg; codecs="vorbis"', 'audio/ogg; codecs="opus"'],
+  wav: ["audio/wav", "audio/wave"],
+  mp4: ["audio/mp4", "audio/x-m4a"],
+  aac: ["audio/aac"],
+  aiff: ["audio/aiff", "audio/x-aiff"],
+};
 
 let cached: ClientCaps | null = null;
 
@@ -64,6 +78,9 @@ export function detectCaps(): ClientCaps {
     containers,
     video_codecs,
     audio_codecs,
+    audio_containers: Object.keys(AUDIO_CONTAINERS).filter((c) =>
+      AUDIO_CONTAINERS[c].some((t) => audio.canPlayType(t) !== ""),
+    ),
     ten_bit: TEN_BIT.some(supports),
     max_height: maxHeight > 0 ? maxHeight : null,
     // Native HLS (Safari, WKWebView, WebKitGTK). Apple's player rejects

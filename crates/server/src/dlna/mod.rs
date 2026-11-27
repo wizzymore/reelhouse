@@ -248,7 +248,9 @@ async fn media(
     let files =
         s.db.item_files(id)?
             .ok_or_else(|| ApiError::not_found("item"))?;
-    let mime = content::mime(files.info.as_ref().map_or("", |i| i.container.as_str()));
+    let mime = files.info.as_ref().map_or("video/mpeg", |i| {
+        content::mime(&i.container, i.video.is_none())
+    });
     let mut res = serve_file(files.path, req).await;
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));

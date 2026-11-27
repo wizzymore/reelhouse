@@ -141,8 +141,21 @@ fn decision(
 }
 
 pub async fn serve_file(path: PathBuf, req: Request) -> Response {
+    // Audiobooks: `.m4b` is MP4; the guessed `audio/m4b` isn't a type
+    // browsers know.
+    let m4b = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("m4b"));
     match ServeFile::new(path).oneshot(req).await {
-        Ok(res) => res.into_response(),
+        Ok(mut res) => {
+            if m4b {
+                res.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    header::HeaderValue::from_static("audio/mp4"),
+                );
+            }
+            res.into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
 }
@@ -261,6 +274,7 @@ pub fn plan_from_query(
     };
     let audio = audio.filter(|_| !info.audio_tracks.is_empty());
     let plan = Plan {
+        audio_only: info.video.is_none(),
         mode: PlaybackMode::Transcode,
         container: q.c.clone(),
         video_codec: if q.v == "copy" { src_v } else { q.v.clone() },
@@ -336,7 +350,7 @@ pub struct SeekQuery {
 /// For a stream that copies the video and starts past 0: the source time the
 /// stream's time 0 will correspond to (see `stream_args`).
 pub async fn stream_keyframe(path: &std::path::Path, start: f64, plan: &Plan) -> Option<f64> {
-    if plan.video != StreamAction::Copy || start <= 0.0 {
+    if plan.audio_only || plan.video != StreamAction::Copy || start <= 0.0 {
         return None;
     }
     media::probe::copy_stream_start(path, start)

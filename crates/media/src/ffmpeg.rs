@@ -161,7 +161,7 @@ pub fn stream_args(
         .map(s)
         .to_vec();
     let hls = matches!(output, StreamOutput::Hls { .. });
-    let copy_seek = plan.video == StreamAction::Copy && start > 0.0;
+    let copy_seek = !plan.audio_only && plan.video == StreamAction::Copy && start > 0.0;
     let audio_input = match keyframe {
         Some(_) if copy_seek && plan.audio.is_some() => 1,
         _ => 0,
@@ -187,7 +187,9 @@ pub fn stream_args(
     if audio_input == 1 {
         add_input(&mut a, keyframe.unwrap_or(start));
     }
-    a.extend(["-map", "0:v:0"].map(s));
+    if !plan.audio_only {
+        a.extend(["-map", "0:v:0"].map(s));
+    }
     if plan.audio.is_some() {
         a.extend([s("-map"), format!("{audio_input}:a:{}", plan.audio_track)]);
     }
@@ -195,6 +197,8 @@ pub fn stream_args(
 
     let video = info.video.clone().unwrap_or_default();
     match &plan.video {
+        // Music: no video (cover art isn't streamed).
+        _ if plan.audio_only => a.push(s("-vn")),
         StreamAction::Copy => {
             a.extend(["-c:v", "copy"].map(s));
             if copy_seek {
@@ -258,15 +262,20 @@ pub fn stream_args(
         StreamOutput::Pipe => {
             // Fragmented MP4 so the browser can start playing before the end. delay_moov:
             // write the header after the first packets, which AC-3/E-AC-3 need.
-            a.extend(
-                [
-                    "-f",
-                    "mp4",
-                    "-movflags",
-                    "frag_keyframe+empty_moov+default_base_moof+delay_moov",
-                ]
-                .map(s),
-            );
+            a.extend(["-f", "mp4", "-movflags"].map(s));
+            if plan.audio_only {
+                // Every audio frame is a keyframe: cut fragments by time instead.
+                a.extend(
+                    [
+                        "empty_moov+default_base_moof+delay_moov",
+                        "-frag_duration",
+                        "1000000",
+                    ]
+                    .map(s),
+                );
+            } else {
+                a.push(s("frag_keyframe+empty_moov+default_base_moof+delay_moov"));
+            }
             a.push(s("pipe:1"));
         }
     }
@@ -287,6 +296,30 @@ pub fn thumbnail_args(input: &Path, at: f64, output: &Path) -> Vec<String> {
             "thumbnail=50,scale=640:-2",
             "-q:v",
             "4",
+        ]
+        .map(s),
+    );
+    a.push(path_arg(output));
+    a
+}
+
+/// Album art: the first picture of `input` (an audio file's embedded cover, or
+/// an image file like `cover.jpg`) as a JPEG of at most 640 px wide.
+pub fn cover_args(input: &Path, output: &Path) -> Vec<String> {
+    let mut a = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        .map(s)
+        .to_vec();
+    a.extend([s("-i"), path_arg(input)]);
+    a.extend(
+        [
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale='min(640,iw)':-2",
+            "-q:v",
+            "3",
         ]
         .map(s),
     );
@@ -517,6 +550,7 @@ mod tests {
     #[test]
     fn remux_hevc_to_mp4_tags_hvc1() {
         let plan = Plan {
+            audio_only: false,
             mode: PlaybackMode::AudioTranscode,
             container: "mp4".into(),
             video: StreamAction::Copy,

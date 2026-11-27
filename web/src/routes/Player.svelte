@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { pause as musicPause } from "../music.svelte";
   import { onDestroy, onMount } from "svelte";
   import { api, url } from "../api/client";
   import type { MediaItem } from "../api/gen/MediaItem";
@@ -267,6 +268,9 @@
     audio_transcode: "Audio conversion",
     transcode: "Transcode",
   };
+
+  // A video takes over from the music player.
+  musicPause();
 </script>
 
 <svelte:window onkeydown={onKey} />

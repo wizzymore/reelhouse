@@ -43,6 +43,18 @@ pub struct DiscoveredServer {
 pub enum LibraryKind {
     Movies,
     Shows,
+    /// Audio files: artists, albums, tracks.
+    Music,
+    /// Audio files: authors, books, parts. Like music, plus listening
+    /// progress, chapters and resume.
+    Audiobooks,
+}
+
+impl LibraryKind {
+    /// Music and audiobooks: audio files grouped into albums/books.
+    pub fn is_audio(self) -> bool {
+        matches!(self, Self::Music | Self::Audiobooks)
+    }
 }
 
 impl LibraryKind {
@@ -50,6 +62,8 @@ impl LibraryKind {
         match self {
             Self::Movies => "movies",
             Self::Shows => "shows",
+            Self::Music => "music",
+            Self::Audiobooks => "audiobooks",
         }
     }
 
@@ -57,6 +71,8 @@ impl LibraryKind {
         match s {
             "movies" => Some(Self::Movies),
             "shows" => Some(Self::Shows),
+            "music" => Some(Self::Music),
+            "audiobooks" => Some(Self::Audiobooks),
             _ => None,
         }
     }
@@ -88,6 +104,8 @@ pub struct NewLibrary {
 pub enum MediaKind {
     Movie,
     Episode,
+    /// A song in a music library.
+    Track,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, Default, PartialEq)]
@@ -141,6 +159,17 @@ pub struct MediaInfo {
     pub video: Option<VideoInfo>,
     pub audio_tracks: Vec<AudioTrack>,
     pub subtitle_tracks: Vec<SubtitleTrack>,
+    /// Chapters (audiobooks, some films). Empty when the file has none.
+    #[serde(default)]
+    pub chapters: Vec<Chapter>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct Chapter {
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -185,6 +214,16 @@ pub struct MediaItem {
     pub show_title: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
+    /// Music: track artist.
+    pub artist: Option<String>,
+    /// Music: album title.
+    pub album: Option<String>,
+    /// Music: the album's artist (groups compilations), else the track artist.
+    pub album_artist: Option<String>,
+    /// Music: track number on the disc.
+    pub track: Option<u32>,
+    /// Music: disc number.
+    pub disc: Option<u32>,
     pub file_name: String,
     #[ts(type = "number")]
     pub size: i64,
@@ -215,6 +254,10 @@ pub struct ClientCaps {
     pub ten_bit: bool,
     /// Optional cap on output height (e.g. 1080 on a weak machine).
     pub max_height: Option<u32>,
+    /// Audio-only formats the player plays directly, e.g. `["mp3", "flac",
+    /// "ogg", "wav", "mp4"]` (mp4 = .m4a).
+    #[serde(default)]
+    pub audio_containers: Vec<String>,
     /// The player plays HLS natively (Safari / WKWebView). Live remuxes and
     /// transcodes are then delivered as HLS, because Apple's player refuses
     /// progressive streams without byte-range support.

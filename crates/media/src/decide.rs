@@ -13,6 +13,8 @@ pub enum StreamAction {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
+    /// Audio-only file (music): no video stream to map or encode.
+    pub audio_only: bool,
     pub mode: PlaybackMode,
     /// Output container (`mp4`/`webm`), or the source container for direct play.
     pub container: String,
@@ -29,6 +31,14 @@ pub struct Plan {
 
 impl Plan {
     pub fn mime(&self) -> String {
+        if self.audio_only {
+            return match self.container.as_str() {
+                "mp3" => "audio/mpeg".into(),
+                "mp4" => "audio/mp4".into(),
+                "wav" => "audio/wav".into(),
+                other => format!("audio/{other}"),
+            };
+        }
         match self.container.as_str() {
             "webm" => "video/webm".into(),
             "mp4" | "mov" => "video/mp4".into(),
@@ -82,6 +92,9 @@ pub fn decide(
     let audio_track = audio_track
         .filter(|t| (*t as usize) < info.audio_tracks.len())
         .unwrap_or_else(|| browser_default_track(info));
+    if info.video.is_none() {
+        return decide_audio(info, caps, audio_track, force_transcode);
+    }
     let src_audio = info.audio_tracks.get(audio_track as usize);
     let src_a = src_audio.map(|a| a.codec.as_str());
     let video = info.video.clone().unwrap_or_default();
@@ -101,6 +114,7 @@ pub fn decide(
         && audio_track == browser_default_track(info)
     {
         return Plan {
+            audio_only: false,
             mode: PlaybackMode::Direct,
             container: info.container.clone(),
             video: StreamAction::Copy,
@@ -153,6 +167,7 @@ pub fn decide(
             if let Some(audio) = audio_for(c) {
                 let copy_audio = audio.as_ref().is_none_or(|(a, _)| *a == StreamAction::Copy);
                 return Plan {
+                    audio_only: false,
                     mode: if copy_audio {
                         PlaybackMode::Remux
                     } else {
@@ -210,6 +225,7 @@ pub fn decide(
         if let Some(audio) = audio_for(container) {
             let encoder = enc.video_encoder(codec).unwrap_or_default().to_string();
             return Plan {
+                audio_only: false,
                 mode: PlaybackMode::Transcode,
                 container: container.into(),
                 video: StreamAction::Encode {
@@ -229,6 +245,7 @@ pub fn decide(
     // 4. Nothing matched what the client reported (or ffmpeg lacks encoders).
     //    Fall back to the most widely playable output and let the client try.
     Plan {
+        audio_only: false,
         mode: PlaybackMode::Transcode,
         container: "mp4".into(),
         video: StreamAction::Encode {
@@ -248,6 +265,96 @@ pub fn decide(
         audio_track,
         scale_height: caps.max_height.filter(|_| too_tall),
         reason: format!("{why}; no matching output for this client, trying H.264/AAC"),
+    }
+}
+
+/// Audio-only files: play the file as-is when the player handles its format,
+/// else convert to AAC (MP4) or Opus (WebM).
+fn decide_audio(info: &MediaInfo, caps: &ClientCaps, audio_track: u32, force: bool) -> Plan {
+    let codec = info
+        .audio_tracks
+        .get(audio_track as usize)
+        .map(|a| a.codec.clone())
+        .unwrap_or_default();
+    let base = Plan {
+        audio_only: true,
+        mode: PlaybackMode::Direct,
+        container: info.container.clone(),
+        video: StreamAction::Copy,
+        audio: Some(StreamAction::Copy),
+        video_codec: String::new(),
+        audio_codec: codec.clone(),
+        audio_track,
+        scale_height: None,
+        reason: String::new(),
+    };
+    let container_ok = has(&caps.audio_containers, &info.container);
+    // WAV holds PCM, which every player decodes.
+    let codec_ok =
+        has(&caps.audio_codecs, &codec) || (codec.starts_with("pcm_") && info.container == "wav");
+    if !force && container_ok && codec_ok {
+        return Plan {
+            reason: format!("{} ({codec}) plays natively", info.container),
+            ..base
+        };
+    }
+
+    // Copy into fragmented MP4 when the codec fits, else encode.
+    let mp4 = has(&caps.containers, "mp4") || has(&caps.audio_containers, "mp4");
+    let webm = has(&caps.containers, "webm");
+    let (container, action, target) = if mp4
+        && !force
+        && has(&caps.audio_codecs, &codec)
+        && MP4_AUDIO.contains(&codec.as_str())
+    {
+        ("mp4", StreamAction::Copy, codec.clone())
+    } else if mp4 && has(&caps.audio_codecs, "aac") {
+        (
+            "mp4",
+            StreamAction::Encode {
+                codec: "aac".into(),
+                encoder: "aac".into(),
+            },
+            "aac".into(),
+        )
+    } else if webm && has(&caps.audio_codecs, "opus") {
+        (
+            "webm",
+            StreamAction::Encode {
+                codec: "opus".into(),
+                encoder: "libopus".into(),
+            },
+            "opus".into(),
+        )
+    } else {
+        (
+            "mp4",
+            StreamAction::Encode {
+                codec: "aac".into(),
+                encoder: "aac".into(),
+            },
+            "aac".into(),
+        )
+    };
+    let copy = action == StreamAction::Copy;
+    Plan {
+        mode: if copy {
+            PlaybackMode::Remux
+        } else {
+            PlaybackMode::AudioTranscode
+        },
+        container: container.into(),
+        audio: Some(action),
+        audio_codec: target.clone(),
+        reason: if copy {
+            format!(
+                "{} container not playable; rewrapping {codec}",
+                info.container
+            )
+        } else {
+            format!("{codec} not playable here; converting to {target}")
+        },
+        ..base
     }
 }
 
@@ -287,6 +394,13 @@ mod tests {
             ten_bit: true,
             max_height: None,
             hls: false,
+            audio_containers: vec![
+                "mp3".into(),
+                "flac".into(),
+                "ogg".into(),
+                "wav".into(),
+                "mp4".into(),
+            ],
         }
     }
 
@@ -299,6 +413,13 @@ mod tests {
             ten_bit: true,
             max_height: None,
             hls: false,
+            audio_containers: vec![
+                "mp3".into(),
+                "flac".into(),
+                "ogg".into(),
+                "wav".into(),
+                "mp4".into(),
+            ],
         }
     }
 
@@ -309,6 +430,60 @@ mod tests {
                 .map(String::from)
                 .into(),
         }
+    }
+
+    fn song(container: &str, codec: &str) -> MediaInfo {
+        MediaInfo {
+            video: None,
+            ..info(container, "", codec)
+        }
+    }
+
+    #[test]
+    fn music_plays_directly_when_supported() {
+        for (c, a) in [
+            ("mp3", "mp3"),
+            ("flac", "flac"),
+            ("mp4", "aac"),
+            ("wav", "pcm_s16le"),
+        ] {
+            let p = decide(&song(c, a), &chrome(), None, false, &encoders());
+            assert_eq!(p.mode, PlaybackMode::Direct, "{c}/{a}");
+            assert!(p.audio_only && p.mime().starts_with("audio/"), "{c}/{a}");
+        }
+    }
+
+    #[test]
+    fn music_is_converted_when_unsupported() {
+        // ALAC in .m4a: not playable in Chrome; converted to AAC in MP4.
+        let p = decide(&song("mp4", "alac"), &chrome(), None, false, &encoders());
+        assert_eq!(p.mode, PlaybackMode::AudioTranscode);
+        assert_eq!(
+            (p.container.as_str(), p.audio_codec.as_str()),
+            ("mp4", "aac")
+        );
+        // WMA → AAC.
+        let p = decide(&song("wma", "wmav2"), &chrome(), None, false, &encoders());
+        assert_eq!(
+            (p.container.as_str(), p.audio_codec.as_str()),
+            ("mp4", "aac")
+        );
+        // No AAC decoder (stock CEF): Opus in WebM.
+        let p = decide(
+            &song("wma", "wmav2"),
+            &stock_cef(),
+            None,
+            false,
+            &encoders(),
+        );
+        assert_eq!(
+            (p.container.as_str(), p.audio_codec.as_str()),
+            ("webm", "opus")
+        );
+        // FLAC in a container the player can't open, codec it can: rewrap.
+        let p = decide(&song("mka", "flac"), &chrome(), None, false, &encoders());
+        assert_eq!(p.mode, PlaybackMode::Remux);
+        assert_eq!(p.audio, Some(StreamAction::Copy));
     }
 
     #[test]

@@ -27,17 +27,24 @@ struct Found {
     mtime: i64,
 }
 
-fn walk(root: &Path) -> Vec<Found> {
+fn walk(root: &Path, music: bool) -> Vec<Found> {
+    let wanted = if music {
+        media::is_audio_path
+    } else {
+        media::is_video_path
+    };
     WalkDir::new(root)
         .follow_links(true)
         .into_iter()
         .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file() && media::is_video_path(e.path()))
+        .filter(|e| e.file_type().is_file() && wanted(e.path()))
         .filter(|e| {
             // Skip release "sample" clips.
             let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-            !(n.contains("sample") && e.metadata().is_ok_and(|m| m.len() < 300 * 1024 * 1024))
+            music
+                || !(n.contains("sample")
+                    && e.metadata().is_ok_and(|m| m.len() < 300 * 1024 * 1024))
         })
         .filter_map(|e| {
             let m = e.metadata().ok()?;
@@ -89,7 +96,11 @@ pub async fn scan_library(
         "library folder {} does not exist",
         root.display()
     );
-    let files = tokio::task::spawn_blocking(move || walk(&root)).await?;
+    let music = lib.kind.is_audio();
+    let files = {
+        let root = root.clone();
+        tokio::task::spawn_blocking(move || walk(&root, music)).await?
+    };
     let mut known = db.known_files(lib.id)?;
     let mut report = ScanReport::default();
 
@@ -114,7 +125,7 @@ pub async fn scan_library(
     let mut done = 0usize;
     let mut results = futures::stream::iter(todo)
         .map(|f| async move {
-            let info = media::probe(&f.path).await;
+            let info = media::probe_with_tags(&f.path).await;
             (f, info)
         })
         .buffer_unordered(4);
@@ -122,7 +133,7 @@ pub async fn scan_library(
     while let Some((f, info)) = results.next().await {
         done += 1;
         progress(done as f32 / total as f32);
-        let info = match info {
+        let (info, tags) = match info {
             Ok(i) => i,
             Err(e) => {
                 tracing::warn!(path = %f.path.display(), "probe failed: {e:#}");
@@ -130,6 +141,24 @@ pub async fn scan_library(
                 continue;
             }
         };
+        if music {
+            if info.audio_tracks.is_empty() {
+                continue; // broken file
+            }
+            let has_cover = tags.has_cover;
+            let row = track_row(lib, &root, &f, info, tags);
+            let id = db.upsert_item(&row)?;
+            let ok = match make_cover(&f.path, has_cover, &thumbnail_path(thumbs_dir, id)).await {
+                Ok(ok) => ok,
+                Err(e) => {
+                    tracing::debug!("cover for {}: {e:#}", f.path.display());
+                    false
+                }
+            };
+            db.set_thumbnail(id, ok)?;
+            report.added_or_updated += 1;
+            continue;
+        }
         if info.video.is_none() {
             continue; // audio-only or broken file
         }
@@ -169,13 +198,13 @@ pub async fn scan_library(
                 title,
                 ..base_row(lib.id, &f, info)
             },
-            (LibraryKind::Movies, Parsed::Movie { title, year }) => ItemRow {
+            (_, Parsed::Movie { title, year }) => ItemRow {
                 title,
                 year,
                 ..base_row(lib.id, &f, info)
             },
             (
-                LibraryKind::Movies,
+                _,
                 Parsed::Episode {
                     show,
                     season,
@@ -214,8 +243,254 @@ fn base_row(library_id: i64, f: &Found, info: api_types::MediaInfo) -> ItemRow {
         show_title: None,
         season: None,
         episode: None,
+        artist: None,
+        album: None,
+        album_artist: None,
+        track: None,
+        disc: None,
         size: f.size,
         mtime: f.mtime,
         info: Some(info),
+    }
+}
+
+/// Image files in an album folder used as its cover, in order of preference.
+const COVER_FILES: &[&str] = &["cover", "folder", "front", "album", "albumart"];
+
+/// Album art for a track: the file's embedded cover, else an image in its
+/// folder. `Ok(false)` when there's none.
+async fn make_cover(input: &Path, embedded: bool, output: &Path) -> Result<bool> {
+    let source = if embedded {
+        Some(input.to_path_buf())
+    } else {
+        // A "CD2" folder's cover is usually in the album folder above it.
+        input.parent().and_then(|d| {
+            folder_cover(d).or_else(|| {
+                let name = d.file_name()?.to_string_lossy();
+                disc_folder_number(&name).and_then(|_| d.parent().and_then(folder_cover))
+            })
+        })
+    };
+    let Some(source) = source else {
+        return Ok(false);
+    };
+    let out = Command::new("ffmpeg")
+        .args(media::ffmpeg::cover_args(&source, output))
+        .kill_on_drop(true)
+        .output()
+        .await
+        .context("running ffmpeg")?;
+    anyhow::ensure!(
+        out.status.success(),
+        "cover failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(true)
+}
+
+fn folder_cover(dir: &Path) -> Option<PathBuf> {
+    let images: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "jpg" | "jpeg" | "png" | "webp"
+                )
+            })
+        })
+        .collect();
+    let stem = |p: &PathBuf| {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    COVER_FILES
+        .iter()
+        .find_map(|name| images.iter().find(|p| stem(p) == *name))
+        .or(if images.len() == 1 {
+            images.first()
+        } else {
+            None
+        })
+        .cloned()
+}
+
+/// A track from its tags, falling back to `Artist/Album/01 - Title.ext`.
+fn track_row(
+    lib: &Library,
+    root: &Path,
+    f: &Found,
+    info: api_types::MediaInfo,
+    tags: media::AudioTags,
+) -> ItemRow {
+    let books = lib.kind == LibraryKind::Audiobooks;
+    let names = track_from_path(root, &f.path);
+    let artist = tags.artist.or_else(|| names.artist.clone());
+    let title = tags.title.unwrap_or(names.title);
+    let (album, artist) = match tags.album {
+        Some(a) => (a, artist),
+        None if !books => (
+            names.album.unwrap_or_else(|| "Unknown album".into()),
+            artist,
+        ),
+        // Books without tags: `Author/Book/part.mp3`, `Book/part.mp3`,
+        // `Author/Book.m4b` (one file: the folder is the author) or a loose
+        // `Book.m4b`.
+        None => match names.album {
+            Some(dir) if names.artist.is_none() && is_single_file(&f.path) => {
+                (title.clone(), artist.or(Some(dir)))
+            }
+            Some(dir) => (dir, artist),
+            None => (title.clone(), artist),
+        },
+    };
+    let unknown = if books {
+        "Unknown author"
+    } else {
+        "Unknown artist"
+    };
+    ItemRow {
+        kind: MediaKind::Track,
+        title,
+        year: tags.year,
+        album: Some(album),
+        album_artist: tags
+            .album_artist
+            .or_else(|| artist.clone())
+            .or(Some(unknown.into())),
+        artist,
+        track: tags.track.or(names.track),
+        disc: tags.disc.or(names.disc),
+        ..base_row(lib.id, f, info)
+    }
+}
+
+/// The only audio file in its folder.
+fn is_single_file(path: &Path) -> bool {
+    path.parent()
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .is_some_and(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| media::is_audio_path(&e.path()))
+                .count()
+                == 1
+        })
+}
+
+/// "CD1", "Disc 2", "disk3" → the disc number.
+fn disc_folder_number(name: &str) -> Option<u32> {
+    let l = name.to_ascii_lowercase();
+    if !(l.starts_with("cd") || l.starts_with("disc") || l.starts_with("disk")) {
+        return None;
+    }
+    l.trim_start_matches(|c: char| c.is_ascii_alphabetic())
+        .trim()
+        .parse()
+        .ok()
+}
+
+#[derive(Debug, PartialEq)]
+struct TrackNames {
+    artist: Option<String>,
+    album: Option<String>,
+    disc: Option<u32>,
+    track: Option<u32>,
+    title: String,
+}
+
+fn track_from_path(root: &Path, path: &Path) -> TrackNames {
+    let dirs: Vec<String> = path
+        .parent()
+        .and_then(|p| p.strip_prefix(root).ok())
+        .map(|p| {
+            p.components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    // Ignore "CD1"/"Disc 2" folders inside an album.
+    let disc = dirs.last().and_then(|d| disc_folder_number(d));
+    let dirs: Vec<&String> = dirs
+        .iter()
+        .filter(|d| disc_folder_number(d).is_none())
+        .collect();
+    let (artist, album) = match dirs.as_slice() {
+        [] => (None, None),
+        [album] => (None, Some((*album).clone())),
+        [.., artist, album] => (Some((*artist).clone()), Some((*album).clone())),
+    };
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let digits: String = stem.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let (track, title) = if !digits.is_empty() && digits.len() <= 3 {
+        let rest = stem[digits.len()..]
+            .trim_start_matches([' ', '-', '.', '_'])
+            .trim();
+        (
+            digits.parse().ok().filter(|n| *n > 0),
+            if rest.is_empty() {
+                stem.clone()
+            } else {
+                rest.to_string()
+            },
+        )
+    } else {
+        (None, stem.clone())
+    };
+    TrackNames {
+        artist,
+        album,
+        disc,
+        track,
+        title,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_names_from_folders() {
+        let root = Path::new("/music");
+        assert_eq!(
+            track_from_path(root, Path::new("/music/Artist/Album/03 - Song Name.flac")),
+            TrackNames {
+                artist: Some("Artist".into()),
+                album: Some("Album".into()),
+                disc: None,
+                track: Some(3),
+                title: "Song Name".into(),
+            }
+        );
+        assert_eq!(
+            track_from_path(root, Path::new("/music/Artist/Album/CD2/1. Intro.mp3")),
+            TrackNames {
+                artist: Some("Artist".into()),
+                album: Some("Album".into()),
+                disc: Some(2),
+                track: Some(1),
+                title: "Intro".into(),
+            }
+        );
+        assert_eq!(
+            track_from_path(root, Path::new("/music/Loose Song.mp3")),
+            TrackNames {
+                artist: None,
+                album: None,
+                disc: None,
+                track: None,
+                title: "Loose Song".into(),
+            }
+        );
+        // A year-like or long number is part of the title.
+        assert_eq!(
+            track_from_path(root, Path::new("/music/A/1999.mp3")).title,
+            "1999"
+        );
     }
 }

@@ -4,9 +4,11 @@
 //! 0 (root)
 //! ├── recent                    Recently Added
 //! ├── lib:1                     Movies → item:…
-//! └── lib:2                     Shows
-//!     └── show:2:<hex name>     a show
-//!         └── season:2:<hex>:1  Season 1 → item:…
+//! ├── lib:2                     Shows
+//! │   └── show:2:<hex name>     a show
+//! │       └── season:2:<hex>:1  Season 1 → item:…
+//! └── lib:3                     Music
+//!     └── album:3:<hex key>     an album → item:…
 //! ```
 
 use std::collections::BTreeMap;
@@ -22,8 +24,20 @@ pub enum ObjectId {
     Root,
     Recent,
     Library(i64),
-    Show { lib: i64, name: String },
-    Season { lib: i64, name: String, season: u32 },
+    Show {
+        lib: i64,
+        name: String,
+    },
+    Season {
+        lib: i64,
+        name: String,
+        season: u32,
+    },
+    /// `key` is [`album_key`]: album artist and album title.
+    Album {
+        lib: i64,
+        key: String,
+    },
     Item(i64),
 }
 
@@ -58,6 +72,10 @@ impl ObjectId {
                 name: unhex(name)?,
                 season: season.parse().ok()?,
             },
+            ["album", lib, key] => Self::Album {
+                lib: lib.parse().ok()?,
+                key: unhex(key)?,
+            },
             ["item", id] => Self::Item(id.parse().ok()?),
             _ => return None,
         })
@@ -70,6 +88,7 @@ impl ObjectId {
             Self::Library(id) => format!("lib:{id}"),
             Self::Show { lib, name } => format!("show:{lib}:{}", hex(name)),
             Self::Season { lib, name, season } => format!("season:{lib}:{}:{season}", hex(name)),
+            Self::Album { lib, key } => format!("album:{lib}:{}", hex(key)),
             Self::Item(id) => format!("item:{id}"),
         }
     }
@@ -116,6 +135,10 @@ fn item_title(i: &MediaItem) -> String {
             Some(e) => format!("{e}. {}", i.title),
             None => i.title.clone(),
         },
+        MediaKind::Track => match i.track {
+            Some(t) => format!("{t}. {}", i.title),
+            None => i.title.clone(),
+        },
     }
 }
 
@@ -124,6 +147,11 @@ fn full_title(i: &MediaItem) -> String {
     match i.kind {
         MediaKind::Movie => item_title(i),
         MediaKind::Episode => format!("{} · {} {}", show_name(i), episode_code(i), i.title),
+        MediaKind::Track => format!(
+            "{} · {}",
+            i.artist.as_deref().unwrap_or("Unknown artist"),
+            i.title
+        ),
     }
 }
 
@@ -136,7 +164,37 @@ fn canonical_parent(i: &MediaItem) -> ObjectId {
             name: show_name(i),
             season: i.season.unwrap_or(0),
         },
+        MediaKind::Track => ObjectId::Album {
+            lib: i.library_id,
+            key: album_key(i),
+        },
     }
+}
+
+/// Album artist and album, separated by a unit separator.
+fn album_key(i: &MediaItem) -> String {
+    format!(
+        "{}\u{1f}{}",
+        i.album_artist.as_deref().unwrap_or_default(),
+        i.album.as_deref().unwrap_or_default()
+    )
+}
+
+fn album_title(key: &str) -> String {
+    match key.split_once('\u{1f}') {
+        Some((artist, album)) if !artist.is_empty() => format!("{album} — {artist}"),
+        Some((_, album)) => album.to_string(),
+        None => key.to_string(),
+    }
+}
+
+/// Albums of a music library: key → tracks (in disc/track order).
+fn albums(db: &Db, lib: i64) -> Result<BTreeMap<String, Vec<MediaItem>>> {
+    let mut out: BTreeMap<String, Vec<MediaItem>> = BTreeMap::new();
+    for i in db.items(lib)? {
+        out.entry(album_key(&i)).or_default().push(i);
+    }
+    Ok(out)
 }
 
 /// Shows of a library: name → season → episodes (in episode order).
@@ -188,6 +246,7 @@ pub fn metadata(db: &Db, id: &ObjectId) -> Result<Option<Entry>> {
                 let count = match l.kind {
                     LibraryKind::Movies => l.item_count as usize,
                     LibraryKind::Shows => shows(db, l.id)?.len(),
+                    LibraryKind::Music | LibraryKind::Audiobooks => albums(db, l.id)?.len(),
                 };
                 container(id.clone(), "0".into(), l.name, count)
             }
@@ -216,6 +275,14 @@ pub fn metadata(db: &Db, id: &ObjectId) -> Result<Option<Entry>> {
                     eps.len(),
                 )
             }),
+        ObjectId::Album { lib, key } => albums(db, *lib)?.get(key).and_then(|tracks| {
+            container(
+                id.clone(),
+                ObjectId::Library(*lib).to_id(),
+                album_title(key),
+                tracks.len(),
+            )
+        }),
         ObjectId::Item(item) => db.item(*item)?.map(|i| Entry::Item {
             parent: canonical_parent(&i).to_id(),
             title: item_title(&i),
@@ -253,6 +320,18 @@ pub fn children(db: &Db, id: &ObjectId) -> Result<Option<Vec<Entry>>> {
         ObjectId::Library(lib) => match db.library(*lib)? {
             None => return Ok(None),
             Some(l) if l.kind == LibraryKind::Movies => items(db.items(*lib)?, item_title),
+            Some(l) if l.kind.is_audio() => albums(db, *lib)?
+                .into_iter()
+                .map(|(key, tracks)| Entry::Container {
+                    id: ObjectId::Album {
+                        lib: *lib,
+                        key: key.clone(),
+                    },
+                    parent: parent.clone(),
+                    title: album_title(&key),
+                    child_count: tracks.len(),
+                })
+                .collect(),
             Some(_) => shows(db, *lib)?
                 .into_iter()
                 .map(|(name, seasons)| Entry::Container {
@@ -291,12 +370,30 @@ pub fn children(db: &Db, id: &ObjectId) -> Result<Option<Vec<Entry>>> {
                 Some(eps) => items(eps, item_title),
             }
         }
+        ObjectId::Album { lib, key } => match albums(db, *lib)?.remove(key) {
+            None => return Ok(None),
+            Some(tracks) => items(tracks, item_title),
+        },
         ObjectId::Item(_) => vec![],
     }))
 }
 
 /// MIME type for a container, as DLNA renderers expect it.
-pub fn mime(container: &str) -> &'static str {
+pub fn mime(container: &str, audio_only: bool) -> &'static str {
+    if audio_only {
+        return match container {
+            "mp3" => "audio/mpeg",
+            "flac" => "audio/flac",
+            "mp4" | "mov" => "audio/mp4",
+            "ogg" => "audio/ogg",
+            "wav" => "audio/wav",
+            "aiff" => "audio/aiff",
+            "wma" => "audio/x-ms-wma",
+            "aac" => "audio/aac",
+            "mkv" | "mka" => "audio/x-matroska",
+            _ => "audio/mpeg",
+        };
+    }
     match container {
         "mkv" => "video/x-matroska",
         "mp4" | "mov" => "video/mp4",
@@ -350,6 +447,7 @@ pub fn didl(entries: &[Entry], base: &str) -> String {
                 let class = match item.kind {
                     MediaKind::Movie => "object.item.videoItem.movie",
                     MediaKind::Episode => "object.item.videoItem",
+                    MediaKind::Track => "object.item.audioItem.musicTrack",
                 };
                 let mut res_attrs = format!(r#" size="{}""#, item.size);
                 if let Some(d) = info.duration_secs {
@@ -383,6 +481,22 @@ pub fn didl(entries: &[Entry], base: &str) -> String {
                         x.push_str(&format!("<upnp:episodeSeason>{s}</upnp:episodeSeason>"));
                     }
                 }
+                if item.kind == MediaKind::Track {
+                    if let Some(a) = &item.artist {
+                        x.push_str(&format!(
+                            "<upnp:artist>{0}</upnp:artist><dc:creator>{0}</dc:creator>",
+                            escape(a)
+                        ));
+                    }
+                    if let Some(a) = &item.album {
+                        x.push_str(&format!("<upnp:album>{}</upnp:album>", escape(a)));
+                    }
+                    if let Some(t) = item.track {
+                        x.push_str(&format!(
+                            "<upnp:originalTrackNumber>{t}</upnp:originalTrackNumber>"
+                        ));
+                    }
+                }
                 if item.has_thumbnail {
                     x.push_str(&format!(
                         r#"<upnp:albumArtURI dlna:profileID="JPEG_TN">{base}/api/items/{}/thumbnail</upnp:albumArtURI>"#,
@@ -391,7 +505,7 @@ pub fn didl(entries: &[Entry], base: &str) -> String {
                 }
                 x.push_str(&format!(
                     r#"<res protocolInfo="http-get:*:{}:{DLNA_FEATURES}"{res_attrs}>{base}/dlna/media/{}</res></item>"#,
-                    mime(&info.container),
+                    mime(&info.container, info.video.is_none()),
                     item.id
                 ));
             }
@@ -420,12 +534,93 @@ mod tests {
                 name: "The Show".into(),
                 season: 4,
             },
+            ObjectId::Album {
+                lib: 3,
+                key: "Artist\u{1f}Album".into(),
+            },
             ObjectId::Item(99),
         ] {
             assert_eq!(ObjectId::parse(&id.to_id()), Some(id));
         }
         assert_eq!(ObjectId::parse("show:2:zz"), None);
         assert_eq!(ObjectId::parse("nope"), None);
+    }
+
+    #[test]
+    fn music_browses_as_albums() {
+        use api_types::{AudioTrack, MediaInfo, NewLibrary};
+        use library::db::ItemRow;
+
+        let db = Db::open_in_memory().unwrap();
+        let lib = db
+            .create_library(&NewLibrary {
+                name: "Music".into(),
+                path: "/m".into(),
+                kind: LibraryKind::Music,
+            })
+            .unwrap();
+        for (n, album) in [(2, "B"), (1, "B"), (1, "A")] {
+            db.upsert_item(&ItemRow {
+                library_id: lib,
+                path: format!("/m/{album}{n}.flac"),
+                kind: MediaKind::Track,
+                title: format!("Song {n}"),
+                year: None,
+                show_title: None,
+                season: None,
+                episode: None,
+                artist: Some("Art & Co".into()),
+                album: Some(album.into()),
+                album_artist: Some("Art & Co".into()),
+                track: Some(n),
+                disc: None,
+                size: 1,
+                mtime: 1,
+                info: Some(MediaInfo {
+                    container: "flac".into(),
+                    audio_tracks: vec![AudioTrack {
+                        index: 0,
+                        codec: "flac".into(),
+                        channels: 2,
+                        language: None,
+                        title: None,
+                        default: true,
+                    }],
+                    ..Default::default()
+                }),
+            })
+            .unwrap();
+        }
+        let albums = children(&db, &ObjectId::Library(lib)).unwrap().unwrap();
+        let titles: Vec<String> = albums
+            .iter()
+            .map(|e| match e {
+                Entry::Container { title, .. } => title.clone(),
+                Entry::Item { .. } => panic!("expected albums"),
+            })
+            .collect();
+        assert_eq!(titles, ["A — Art & Co", "B — Art & Co"]);
+        let Entry::Container { id: album_b, .. } = &albums[1] else {
+            unreachable!()
+        };
+        let tracks = children(&db, album_b).unwrap().unwrap();
+        let names: Vec<String> = tracks
+            .iter()
+            .map(|e| match e {
+                Entry::Item { title, .. } => title.clone(),
+                Entry::Container { .. } => panic!("expected tracks"),
+            })
+            .collect();
+        assert_eq!(names, ["1. Song 1", "2. Song 2"], "in track order");
+        let xml = didl(&tracks, "http://h:1");
+        assert!(xml.contains("object.item.audioItem.musicTrack"));
+        assert!(xml.contains("<upnp:artist>Art &amp; Co</upnp:artist>"));
+        assert!(xml.contains("http-get:*:audio/flac:"));
+        // The track's parent is its album.
+        let Some(Entry::Item { parent, .. }) = metadata(&db, &ObjectId::Item(1)).unwrap() else {
+            panic!()
+        };
+        assert!(parent.starts_with("album:"));
     }
 
     #[test]

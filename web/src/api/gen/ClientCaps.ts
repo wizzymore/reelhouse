@@ -28,6 +28,11 @@ ten_bit: boolean,
  */
 max_height: number | null, 
 /**
+ * Audio-only formats the player plays directly, e.g. `["mp3", "flac",
+ * "ogg", "wav", "mp4"]` (mp4 = .m4a).
+ */
+audio_containers: Array<string>, 
+/**
  * The player plays HLS natively (Safari / WKWebView). Live remuxes and
  * transcodes are then delivered as HLS, because Apple's player refuses
  * progressive streams without byte-range support.

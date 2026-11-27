@@ -5,6 +5,7 @@ export type Route =
   | { name: "home" }
   | { name: "library"; id: number }
   | { name: "show"; library: number; show: string }
+  | { name: "album"; library: number; artist: string; album: string }
   | { name: "item"; id: number }
   | { name: "play"; id: number; from?: number | null }
   | { name: "search"; q: string }
@@ -20,6 +21,13 @@ function parse(hash: string): Route {
       return { name: "library", id: Number(parts[1]) };
     case "show":
       return { name: "show", library: Number(parts[1]), show: parts[2] ?? "" };
+    case "album":
+      return {
+        name: "album",
+        library: Number(parts[1]),
+        artist: parts[2] ?? "",
+        album: parts[3] ?? "",
+      };
     case "item":
       return { name: "item", id: Number(parts[1]) };
     case "play":
@@ -53,6 +61,8 @@ export function href(r: Route): string {
       return `#/library/${r.id}`;
     case "show":
       return `#/show/${r.library}/${encodeURIComponent(r.show)}`;
+    case "album":
+      return `#/album/${r.library}/${encodeURIComponent(r.artist)}/${encodeURIComponent(r.album)}`;
     case "item":
       return `#/item/${r.id}`;
     case "play":

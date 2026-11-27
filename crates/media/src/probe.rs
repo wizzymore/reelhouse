@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -9,7 +10,17 @@ use tokio::process::Command;
 struct Output {
     #[serde(default)]
     streams: Vec<Stream>,
+    #[serde(default)]
+    chapters: Vec<RawChapter>,
     format: Option<Format>,
+}
+
+#[derive(Deserialize)]
+struct RawChapter {
+    start_time: Option<String>,
+    end_time: Option<String>,
+    #[serde(default)]
+    tags: Tags,
 }
 
 #[derive(Deserialize)]
@@ -17,6 +28,8 @@ struct Format {
     format_name: Option<String>,
     duration: Option<String>,
     bit_rate: Option<String>,
+    #[serde(default)]
+    tags: Tags,
 }
 
 #[derive(Deserialize, Default)]
@@ -44,15 +57,82 @@ struct Disposition {
     attached_pic: u8,
 }
 
+/// Metadata tags. Key case varies by format (`ARTIST` in FLAC/Ogg, `artist`
+/// in MP3/MP4), so look them up with [`Tags::get`].
 #[derive(Deserialize, Default)]
-#[serde(default)]
-struct Tags {
-    language: Option<String>,
-    title: Option<String>,
+#[serde(transparent)]
+struct Tags(BTreeMap<String, String>);
+
+impl Tags {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+}
+
+/// Music tags of an audio file, from the container or the audio stream.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioTags {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub track: Option<u32>,
+    pub disc: Option<u32>,
+    pub year: Option<i32>,
+    /// The file has embedded cover art.
+    pub has_cover: bool,
+}
+
+/// `"3/12"` → 3.
+fn leading_number(s: &str) -> Option<u32> {
+    let digits: String = s
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok().filter(|n| *n > 0)
+}
+
+fn audio_tags(out: &Output) -> AudioTags {
+    let fmt = out.format.as_ref().map(|f| &f.tags);
+    let stream = out
+        .streams
+        .iter()
+        .find(|s| s.codec_type == "audio")
+        .map(|s| &s.tags);
+    let get = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            fmt.and_then(|t| t.get(k))
+                .or_else(|| stream.and_then(|t| t.get(k)))
+        })
+    };
+    AudioTags {
+        title: get(&["title"]),
+        artist: get(&["artist", "author"]),
+        album: get(&["album"]),
+        album_artist: get(&["album_artist", "albumartist", "album artist"]),
+        track: get(&["track", "tracknumber"]).and_then(|t| leading_number(&t)),
+        disc: get(&["disc", "discnumber"]).and_then(|d| leading_number(&d)),
+        year: get(&["date", "year", "originaldate"])
+            .and_then(|d| d.get(..4).and_then(|y| y.parse().ok())),
+        has_cover: out
+            .streams
+            .iter()
+            .any(|s| s.codec_type == "video" && s.disposition.attached_pic == 1),
+    }
 }
 
 /// Run ffprobe on `path`.
 pub async fn probe(path: &Path) -> Result<MediaInfo> {
+    Ok(probe_with_tags(path).await?.0)
+}
+
+/// ffprobe, plus the music tags (for music libraries).
+pub async fn probe_with_tags(path: &Path) -> Result<(MediaInfo, AudioTags)> {
     let out = Command::new("ffprobe")
         .args([
             "-v",
@@ -61,6 +141,7 @@ pub async fn probe(path: &Path) -> Result<MediaInfo> {
             "json",
             "-show_format",
             "-show_streams",
+            "-show_chapters",
         ])
         .arg(path)
         .kill_on_drop(true)
@@ -77,7 +158,8 @@ pub async fn probe(path: &Path) -> Result<MediaInfo> {
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or_default();
-    parse(&out.stdout, ext)
+    let parsed: Output = serde_json::from_slice(&out.stdout).context("parsing ffprobe output")?;
+    Ok((parse_output(&parsed, ext), audio_tags(&parsed)))
 }
 
 /// Where a stream that copies the video and seeks to `start` really begins.
@@ -135,6 +217,10 @@ fn parse_first_dts(framecrc: &str) -> Option<f64> {
 
 pub fn parse(json: &[u8], extension: &str) -> Result<MediaInfo> {
     let out: Output = serde_json::from_slice(json).context("parsing ffprobe output")?;
+    Ok(parse_output(&out, extension))
+}
+
+fn parse_output(out: &Output, extension: &str) -> MediaInfo {
     let format = out.format.as_ref();
     let mut info = MediaInfo {
         container: normalize_container(
@@ -145,10 +231,21 @@ pub fn parse(json: &[u8], extension: &str) -> Result<MediaInfo> {
         ),
         duration_secs: format.and_then(|f| f.duration.as_deref()?.parse().ok()),
         bitrate: format.and_then(|f| f.bit_rate.as_deref()?.parse().ok()),
+        chapters: out
+            .chapters
+            .iter()
+            .filter_map(|c| {
+                Some(api_types::Chapter {
+                    start_secs: c.start_time.as_deref()?.parse().ok()?,
+                    end_secs: c.end_time.as_deref()?.parse().ok()?,
+                    title: c.tags.get("title"),
+                })
+            })
+            .collect(),
         ..Default::default()
     };
 
-    for s in out.streams {
+    for s in &out.streams {
         let codec = s.codec_name.clone().unwrap_or_default();
         match s.codec_type.as_str() {
             // Cover art in MKV/MP4 shows up as a video stream; skip it.
@@ -164,10 +261,10 @@ pub fn parse(json: &[u8], extension: &str) -> Result<MediaInfo> {
                 );
                 info.video = Some(VideoInfo {
                     codec,
-                    profile: s.profile,
+                    profile: s.profile.clone(),
                     width: s.width.unwrap_or(0),
                     height: s.height.unwrap_or(0),
-                    pix_fmt: s.pix_fmt,
+                    pix_fmt: s.pix_fmt.clone(),
                     bit_depth,
                     hdr,
                     frame_rate: s.avg_frame_rate.as_deref().and_then(parse_rate),
@@ -177,23 +274,23 @@ pub fn parse(json: &[u8], extension: &str) -> Result<MediaInfo> {
                 index: info.audio_tracks.len() as u32,
                 codec,
                 channels: s.channels.unwrap_or(2),
-                language: s.tags.language,
-                title: s.tags.title,
+                language: s.tags.get("language"),
+                title: s.tags.get("title"),
                 default: s.disposition.default == 1,
             }),
             "subtitle" => info.subtitle_tracks.push(SubtitleTrack {
                 index: info.subtitle_tracks.len() as u32,
                 text_based: is_text_subtitle(&codec),
                 codec,
-                language: s.tags.language,
-                title: s.tags.title,
+                language: s.tags.get("language"),
+                title: s.tags.get("title"),
                 default: s.disposition.default == 1,
                 forced: s.disposition.forced == 1,
             }),
             _ => {}
         }
     }
-    Ok(info)
+    info
 }
 
 fn normalize_container(format_name: &str, ext: &str) -> String {
@@ -216,9 +313,17 @@ fn normalize_container(format_name: &str, ext: &str) -> String {
         }
         "mpegts" => "ts",
         "avi" => "avi",
-        "asf" => "wmv",
+        "asf" => {
+            if ext == "wma" {
+                "wma"
+            } else {
+                "wmv"
+            }
+        }
         "flv" => "flv",
         "ogg" => "ogg",
+        "aiff" => "aiff",
+        "wav" => "wav",
         f if f.starts_with("mpeg") => "mpeg",
         _ => {
             return if ext.is_empty() {

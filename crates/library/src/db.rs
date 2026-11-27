@@ -97,6 +97,11 @@ pub struct ItemRow {
     pub show_title: Option<String>,
     pub season: Option<u32>,
     pub episode: Option<u32>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub track: Option<u32>,
+    pub disc: Option<u32>,
     pub size: i64,
     pub mtime: i64,
     pub info: Option<MediaInfo>,
@@ -120,7 +125,32 @@ pub struct KnownFile {
 
 const ITEM_COLUMNS: &str = "i.id, i.library_id, i.kind, i.title, i.year, i.show_title, i.season, i.episode, \
     i.path, i.size, i.info, i.has_thumb, i.optimized_profile, i.optimized_size, i.optimized_info, i.added_at, \
-    p.position, p.watched, p.updated_at, t.item_id, t.subtitle, t.audio_track";
+    p.position, p.watched, p.updated_at, t.item_id, t.subtitle, t.audio_track, \
+    i.artist, i.album, i.album_artist, i.track_no, i.disc";
+
+/// Columns added after the first release, as `(name, type)`; added to
+/// existing databases on start.
+const ADDED_ITEM_COLUMNS: &[(&str, &str)] = &[
+    ("artist", "TEXT"),
+    ("album", "TEXT"),
+    ("album_artist", "TEXT"),
+    ("track_no", "INTEGER"),
+    ("disc", "INTEGER"),
+];
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let existing: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('items')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (name, ty) in ADDED_ITEM_COLUMNS {
+        if !existing.iter().any(|c| c == name) {
+            conn.execute_batch(&format!("ALTER TABLE items ADD COLUMN {name} {ty}"))
+                .with_context(|| format!("adding column items.{name}"))?;
+        }
+    }
+    Ok(())
+}
 const ITEM_FROM: &str =
     "items i LEFT JOIN progress p ON p.item_id = i.id LEFT JOIN track_prefs t ON t.item_id = i.id";
 
@@ -187,11 +217,16 @@ fn item_from_row(r: &Row) -> rusqlite::Result<MediaItem> {
     Ok(MediaItem {
         id: r.get(0)?,
         library_id: r.get(1)?,
-        kind: if r.get::<_, String>(2)? == "episode" {
-            MediaKind::Episode
-        } else {
-            MediaKind::Movie
+        kind: match r.get::<_, String>(2)?.as_str() {
+            "episode" => MediaKind::Episode,
+            "track" => MediaKind::Track,
+            _ => MediaKind::Movie,
         },
+        artist: r.get(22)?,
+        album: r.get(23)?,
+        album_artist: r.get(24)?,
+        track: r.get(25)?,
+        disc: r.get(26)?,
         title: r.get(3)?,
         year: r.get(4)?,
         show_title: r.get(5)?,
@@ -247,6 +282,7 @@ impl Db {
 
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA).context("creating schema")?;
+        migrate(&conn)?;
         // Jobs that were running when the server stopped will never finish.
         conn.execute(
             "UPDATE jobs SET status = 'failed', message = 'interrupted by server restart' WHERE status IN ('queued', 'running')",
@@ -346,17 +382,20 @@ impl Db {
         let kind = match it.kind {
             MediaKind::Movie => "movie",
             MediaKind::Episode => "episode",
+            MediaKind::Track => "track",
         };
         let c = self.c();
         c.execute(
-            "INSERT INTO items(library_id, path, kind, title, year, show_title, season, episode, size, mtime, info, added_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+            "INSERT INTO items(library_id, path, kind, title, year, show_title, season, episode, size, mtime, info, added_at, \
+               artist, album, album_artist, track_no, disc) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
              ON CONFLICT(path) DO UPDATE SET library_id = excluded.library_id, kind = excluded.kind, title = excluded.title, \
                year = excluded.year, show_title = excluded.show_title, season = excluded.season, episode = excluded.episode, \
-               size = excluded.size, mtime = excluded.mtime, info = excluded.info",
+               size = excluded.size, mtime = excluded.mtime, info = excluded.info, artist = excluded.artist, \
+               album = excluded.album, album_artist = excluded.album_artist, track_no = excluded.track_no, disc = excluded.disc",
             params![
                 it.library_id, it.path, kind, it.title, it.year, it.show_title, it.season, it.episode, it.size, it.mtime,
-                info, now()
+                info, now(), it.artist, it.album, it.album_artist, it.track, it.disc
             ],
         )?;
         Ok(
@@ -412,7 +451,8 @@ impl Db {
 
     pub fn items(&self, library_id: i64) -> Result<Vec<MediaItem>> {
         self.query_items(
-            "WHERE i.library_id = ?1 ORDER BY COALESCE(i.show_title, i.title) COLLATE NOCASE, i.season, i.episode, i.year",
+            "WHERE i.library_id = ?1 ORDER BY COALESCE(i.album_artist, i.show_title, i.title) COLLATE NOCASE, \
+             i.album COLLATE NOCASE, i.disc, i.track_no, i.season, i.episode, i.year, i.title COLLATE NOCASE",
             [library_id],
         )
     }
@@ -425,12 +465,18 @@ impl Db {
     }
 
     pub fn recently_added(&self, limit: i64) -> Result<Vec<MediaItem>> {
-        self.query_items("ORDER BY i.added_at DESC, i.id DESC LIMIT ?1", [limit])
+        // Music has its own views; songs would swamp this list.
+        self.query_items(
+            "WHERE i.kind != 'track' ORDER BY i.added_at DESC, i.id DESC LIMIT ?1",
+            [limit],
+        )
     }
 
     pub fn continue_watching(&self, limit: i64) -> Result<Vec<MediaItem>> {
         self.query_items(
-            "WHERE p.watched = 0 AND p.position > 30 ORDER BY p.updated_at DESC LIMIT ?1",
+            // Songs aren't "continued"; audiobooks are.
+            "WHERE p.watched = 0 AND p.position > 30 AND (i.kind != 'track' OR i.library_id IN \
+               (SELECT id FROM libraries WHERE kind = 'audiobooks')) ORDER BY p.updated_at DESC LIMIT ?1",
             [limit],
         )
     }
@@ -438,7 +484,8 @@ impl Db {
     pub fn search(&self, q: &str, limit: i64) -> Result<Vec<MediaItem>> {
         let like = format!("%{}%", q.replace(['%', '_'], ""));
         self.query_items(
-            "WHERE i.title LIKE ?1 OR i.show_title LIKE ?1 ORDER BY i.title COLLATE NOCASE LIMIT ?2",
+            "WHERE i.title LIKE ?1 OR i.show_title LIKE ?1 OR i.artist LIKE ?1 OR i.album LIKE ?1 \
+             OR i.album_artist LIKE ?1 ORDER BY i.title COLLATE NOCASE LIMIT ?2",
             params![like, limit],
         )
     }
@@ -576,6 +623,11 @@ mod tests {
             show_title: None,
             season: None,
             episode: None,
+            artist: None,
+            album: None,
+            album_artist: None,
+            track: None,
+            disc: None,
             size: 10,
             mtime: 1,
             info: Some(MediaInfo {
@@ -610,5 +662,62 @@ mod tests {
 
         db.delete_library(lib).unwrap();
         assert!(db.item(id).unwrap().is_none(), "cascade delete");
+    }
+
+    #[test]
+    fn audio_items() {
+        let db = Db::open_in_memory().unwrap();
+        let mut ids = vec![];
+        for (kind, path) in [(LibraryKind::Music, "/m"), (LibraryKind::Audiobooks, "/b")] {
+            let lib = db
+                .create_library(&NewLibrary {
+                    name: path.into(),
+                    path: path.into(),
+                    kind,
+                })
+                .unwrap();
+            let id = db
+                .upsert_item(&ItemRow {
+                    library_id: lib,
+                    path: format!("{path}/a.mp3"),
+                    kind: MediaKind::Track,
+                    title: "T".into(),
+                    year: None,
+                    show_title: None,
+                    season: None,
+                    episode: None,
+                    artist: Some("Artist".into()),
+                    album: Some("Album".into()),
+                    album_artist: Some("Album Artist".into()),
+                    track: Some(4),
+                    disc: Some(2),
+                    size: 1,
+                    mtime: 1,
+                    info: None,
+                })
+                .unwrap();
+            db.set_progress(id, 120.0, false).unwrap();
+            ids.push(id);
+        }
+        let item = db.item(ids[0]).unwrap().unwrap();
+        assert_eq!(
+            (
+                item.artist.as_deref(),
+                item.album.as_deref(),
+                item.album_artist.as_deref()
+            ),
+            (Some("Artist"), Some("Album"), Some("Album Artist"))
+        );
+        assert_eq!((item.track, item.disc), (Some(4), Some(2)));
+        // Audiobooks are continued; songs aren't. Neither is "recently added".
+        let cont: Vec<i64> = db
+            .continue_watching(10)
+            .unwrap()
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        assert_eq!(cont, vec![ids[1]]);
+        assert!(db.recently_added(10).unwrap().is_empty());
+        assert_eq!(db.search("album artist", 10).unwrap().len(), 2);
     }
 }

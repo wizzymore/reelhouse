@@ -23,17 +23,18 @@
     {#if live.libraries.length === 0}
       <Card class="grid max-w-[520px] justify-items-start gap-2">
         <h2>Welcome to Reelhouse</h2>
-        <p class="text-muted">Add a folder with movies or shows to get started.</p>
+        <p class="text-muted">Add a folder with movies, shows, music or audiobooks to get started.</p>
         <Button variant="primary" href={href({ name: "settings" })}>Add a library</Button>
       </Card>
     {/if}
 
     {#if data.continue_watching.length}
       <section>
-        <h2>Continue watching</h2>
+        <h2>Continue</h2>
         <MediaGrid layout="shelf">
           {#each data.continue_watching as item (item.id)}
-            <MediaCard {item} link={href({ name: "play", id: item.id })} />
+            <!-- Audiobooks open their book page (Resume); videos play. -->
+            <MediaCard {item} link={item.kind === "track" ? undefined : href({ name: "play", id: item.id })} />
           {/each}
         </MediaGrid>
       </section>

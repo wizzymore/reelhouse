@@ -132,6 +132,23 @@ Open the URL it prints (`http://reelhouse-<id>.local:7480`), go to **Settings �
 on the server. Options (also as `REELHOUSE_*` environment variables): `--port`, `--name`, `--data-dir`,
 `--web-dir`, `--hwaccel auto|none|videotoolbox|nvenc|qsv|vaapi`, `--no-discovery`.
 
+### Library types
+
+| Type           | Folder layout (tags win when present)                     | In the UI                                   |
+| -------------- | --------------------------------------------------------- | ------------------------------------------- |
+| **Movies**     | `Title (Year).mkv`, any folders                           | Poster grid, player                         |
+| **TV shows**   | `Show/Season 1/Show S01E02.mkv`                           | Show → seasons → episodes                   |
+| **Music**      | `Artist/Album/[CD2/]01 - Title.flac`                      | Albums, track list, player bar with a queue |
+| **Audiobooks** | `Author/Book.m4b`, `Author/Book/Part 01.mp3`, or `Book/…` | Books with progress, chapters, resume       |
+
+Music and audiobooks read the files' tags (title, artist, album, album artist, track, disc, year) and use the
+embedded cover, else `cover.jpg`/`folder.jpg` (or the only image) in the folder. Audio plays directly when the
+browser handles the format (MP3, FLAC, AAC/M4A, Ogg/Opus, WAV…), otherwise it's converted to AAC or Opus on the
+fly (ALAC in Chrome, WMA, APE…). The player bar keeps playing while you browse. Audiobooks also get chapter
+navigation (from `.m4b` chapters), ±15/30 s skips, speed (0.75–2×), a sleep timer (minutes or end of chapter),
+and save the listening position per part, so **Resume** continues where you left off on any device and books in
+progress show under **Continue** on Home.
+
 Data (database, thumbnails, optimized copies) lives in the platform data directory, e.g.
 `~/Library/Application Support/reelhouse` on macOS.
 
@@ -148,8 +165,8 @@ Data (database, thumbnails, optimized copies) lives in the platform data directo
 
 Reelhouse is also a **DLNA media server**, so TVs (LG, Samsung, Sony…), consoles and other DLNA players find it
 on the network without installing anything. On an LG TV it shows up as a source (e.g. **Home → Media Player**, or
-the input / connected-devices list) named after the server. Browse **Movies**, **Shows → show → season** or
-**Recently Added**, and play.
+the input / connected-devices list) named after the server. Browse **Movies**, **Shows → show → season**,
+**Music/Audiobooks → album or book** or **Recently Added**, and play.
 
 The TV gets the **original file**, untouched, with byte-range seeking, and plays it with its own decoder: 4K, HDR10,
 Dolby Vision and Dolby Digital Plus work as well as the TV supports them. Subtitles inside the file are handled

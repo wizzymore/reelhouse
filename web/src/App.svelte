@@ -10,6 +10,9 @@
   import Home from "./routes/Home.svelte";
   import LibraryView from "./routes/Library.svelte";
   import Show from "./routes/Show.svelte";
+  import Album from "./routes/Album.svelte";
+  import PlayerBar from "./components/PlayerBar.svelte";
+  import { music } from "./music.svelte";
   import Item from "./routes/Item.svelte";
   import Player from "./routes/Player.svelte";
   import Search from "./routes/Search.svelte";
@@ -63,13 +66,15 @@
   {/key}
 {:else}
   <Nav />
-  <main class="mx-auto max-w-[1600px] px-8 pt-6 pb-16">
+  <main class="mx-auto max-w-[1600px] px-8 pt-6 {music.queue.length ? 'pb-32' : 'pb-16'}">
     {#if route.name === "home"}
       <Home />
     {:else if route.name === "library"}
       {#key route.id}<LibraryView id={route.id} />{/key}
     {:else if route.name === "show"}
       <Show library={route.library} show={route.show} />
+    {:else if route.name === "album"}
+      <Album library={route.library} artist={route.artist} album={route.album} />
     {:else if route.name === "item"}
       {#key route.id}<Item id={route.id} />{/key}
     {:else if route.name === "search"}
@@ -78,4 +83,5 @@
       <Settings />
     {/if}
   </main>
+  <PlayerBar />
 {/if}

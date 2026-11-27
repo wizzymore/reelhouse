@@ -5,7 +5,27 @@ import type { OptimizedVersion } from "./OptimizedVersion";
 import type { Progress } from "./Progress";
 import type { TrackPrefs } from "./TrackPrefs";
 
-export type MediaItem = { id: number, library_id: number, kind: MediaKind, title: string, year: number | null, show_title: string | null, season: number | null, episode: number | null, file_name: string, size: number, info: MediaInfo | null, has_thumbnail: boolean, optimized: OptimizedVersion | null, progress: Progress | null, 
+export type MediaItem = { id: number, library_id: number, kind: MediaKind, title: string, year: number | null, show_title: string | null, season: number | null, episode: number | null, 
+/**
+ * Music: track artist.
+ */
+artist: string | null, 
+/**
+ * Music: album title.
+ */
+album: string | null, 
+/**
+ * Music: the album's artist (groups compilations), else the track artist.
+ */
+album_artist: string | null, 
+/**
+ * Music: track number on the disc.
+ */
+track: number | null, 
+/**
+ * Music: disc number.
+ */
+disc: number | null, file_name: string, size: number, info: MediaInfo | null, has_thumbnail: boolean, optimized: OptimizedVersion | null, progress: Progress | null, 
 /**
  * Tracks last chosen in the player for this item, if any.
  */

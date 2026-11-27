@@ -1,0 +1,177 @@
+<script lang="ts">
+  import { api, thumbUrl } from "../api/client";
+  import type { MediaItem } from "../api/gen/MediaItem";
+  import { Button } from "../lib/ui";
+  import { href } from "../router.svelte";
+  import { live } from "../store.svelte";
+  import { duration, runtime } from "../format";
+  import {
+    albumOf,
+    bookProgress,
+    current,
+    music,
+    playBook,
+    playTracks,
+    seek,
+    toggle,
+  } from "../music.svelte";
+
+  /** An album of a music library, or a book of an audiobook library. */
+  let { library, artist, album }: { library: number; artist: string; album: string } = $props();
+  let tracks = $state<MediaItem[]>([]);
+  let loaded = $state(false);
+
+  const book = $derived(live.libraries.find((l) => l.id === library)?.kind === "audiobooks");
+
+  $effect(() => {
+    void live.version;
+    api.libraryItems(library).then((items) => {
+      tracks = items.filter((t) => {
+        const a = albumOf(t);
+        return a.artist === artist && a.album === album;
+      });
+      loaded = true;
+    });
+  });
+
+  const cover = $derived(tracks.find((t) => t.has_thumbnail));
+  const year = $derived(tracks.find((t) => t.year)?.year);
+  const total = $derived(tracks.reduce((s, t) => s + (t.info?.duration_secs ?? 0), 0));
+  const discs = $derived(new Set(tracks.map((t) => t.disc ?? 1)).size);
+  const playingHere = $derived(current() != null && tracks.some((t) => t.id === current()?.id));
+  const progress = $derived(bookProgress(tracks));
+  const started = $derived(book && progress.done > 0 && progress.done < progress.total);
+  const finished = $derived(book && tracks.length > 0 && tracks.every((t) => t.progress?.watched));
+  /** A one-file book: list its chapters instead of the single file. */
+  const chapters = $derived(book && tracks.length === 1 ? (tracks[0].info?.chapters ?? []) : []);
+
+  function partFraction(t: MediaItem) {
+    const d = t.info?.duration_secs;
+    if (t.progress?.watched) return 1;
+    return d ? Math.min(1, (t.progress?.position_secs ?? 0) / d) : 0;
+  }
+
+  function playChapter(start: number) {
+    if (playingHere) seek(start);
+    else playTracks(tracks, 0, { book: true, start });
+  }
+
+  async function markFinished(done: boolean) {
+    await Promise.all(
+      tracks.map((t) => api.progress(t.id, { position_secs: 0, duration_secs: null, watched: done })),
+    );
+    live.version++;
+  }
+</script>
+
+<div class="mb-8 flex flex-wrap items-end gap-6">
+  <div class="size-56 shrink-0 overflow-hidden rounded-xl border border-line bg-surface-3">
+    {#if cover}
+      <img class="block size-full object-cover" src={thumbUrl(cover.id)} alt="" />
+    {:else}
+      <div class="grid h-full place-content-center text-6xl text-muted">{book ? "📖" : "♪"}</div>
+    {/if}
+  </div>
+  <div class="min-w-0">
+    <div class="text-sm text-muted uppercase">{book ? "Audiobook" : "Album"}</div>
+    <h1 class="my-1">{album}</h1>
+    <div class="text-muted">
+      {book ? "by " : ""}{artist}{year ? ` · ${year}` : ""}
+      {#if book}
+        · {runtime(total)}{chapters.length ? ` · ${chapters.length} chapters` : tracks.length > 1 ? ` · ${tracks.length} parts` : ""}
+      {:else}
+        · {tracks.length} songs{total ? ` · ${runtime(total)}` : ""}
+      {/if}
+    </div>
+    {#if started}
+      <div class="mt-3 flex max-w-sm items-center gap-2 text-sm text-muted">
+        <div class="h-1 flex-1 rounded bg-surface-3">
+          <div class="h-full rounded bg-accent" style:width="{(progress.done / progress.total) * 100}%"></div>
+        </div>
+        {progress.total - progress.done < 60 ? "Almost done" : `${runtime(progress.total - progress.done)} left`}
+      </div>
+    {/if}
+    <div class="mt-4 flex flex-wrap gap-2.5">
+      {#if playingHere}
+        <Button variant="primary" onclick={toggle}>{music.playing ? "❚❚ Pause" : "▶ Resume"}</Button>
+      {:else if book}
+        <Button variant="primary" disabled={!tracks.length} onclick={() => playBook(tracks)}>
+          ▶ {started ? "Resume" : finished ? "Listen again" : "Listen"}
+        </Button>
+      {:else}
+        <Button variant="primary" disabled={!tracks.length} onclick={() => playTracks(tracks)}>▶ Play</Button>
+      {/if}
+      {#if book}
+        {#if started && !playingHere}
+          <Button onclick={() => playTracks(tracks, 0, { book: true })}>Start over</Button>
+        {/if}
+        <Button variant="ghost" disabled={!tracks.length} onclick={() => markFinished(!finished)}>
+          {finished ? "Mark unfinished" : "Mark finished"}
+        </Button>
+      {:else}
+        <Button
+          disabled={!tracks.length}
+          onclick={() => playTracks([...tracks].sort(() => Math.random() - 0.5))}>⤮ Shuffle</Button
+        >
+      {/if}
+      <Button variant="ghost" href={href({ name: "library", id: library })}>{book ? "All books" : "All albums"}</Button>
+    </div>
+  </div>
+</div>
+
+{#if loaded && tracks.length === 0}
+  <p class="text-muted">Nothing here.</p>
+{/if}
+
+{#if chapters.length}
+  <h2>Chapters</h2>
+  <div class="grid">
+    {#each chapters as c, i (i)}
+      {@const active = playingHere && music.time >= c.start_secs && music.time < c.end_secs}
+      <button
+        class="grid cursor-pointer grid-cols-[2.5rem_1fr_auto] items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-surface-2 {active
+          ? 'text-accent'
+          : ''}"
+        onclick={() => playChapter(c.start_secs)}
+      >
+        <span class="text-right text-muted tabular-nums">{active && music.playing ? "♪" : i + 1}</span>
+        <span class="truncate">{c.title ?? `Chapter ${i + 1}`}</span>
+        <span class="text-sm text-muted tabular-nums">{duration(c.end_secs - c.start_secs)}</span>
+      </button>
+    {/each}
+  </div>
+{:else}
+  <div class="grid">
+    {#each tracks as t, i (t.id)}
+      {#if discs > 1 && (i === 0 || (tracks[i - 1].disc ?? 1) !== (t.disc ?? 1))}
+        <h3 class="mt-4 mb-1 text-sm text-muted">Disc {t.disc ?? 1}</h3>
+      {/if}
+      {@const active = current()?.id === t.id}
+      <button
+        class="grid cursor-pointer grid-cols-[2.5rem_1fr_auto] items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-surface-2 {active
+          ? 'text-accent'
+          : ''}"
+        onclick={() =>
+          active
+            ? toggle()
+            : book
+              ? playTracks(tracks, i, { book: true, start: t.progress?.watched ? 0 : (t.progress?.position_secs ?? 0) })
+              : playTracks(tracks, i)}
+      >
+        <span class="text-right text-muted tabular-nums">{active && music.playing ? "♪" : (t.track ?? i + 1)}</span>
+        <span class="min-w-0">
+          <span class="block truncate">{t.title}</span>
+          {#if t.artist && t.artist !== artist}<span class="block truncate text-sm text-muted">{t.artist}</span>{/if}
+          {#if book && partFraction(t) > 0 && partFraction(t) < 1}
+            <span class="mt-1 block h-0.5 max-w-48 rounded bg-surface-3">
+              <span class="block h-full rounded bg-accent" style:width="{partFraction(t) * 100}%"></span>
+            </span>
+          {/if}
+        </span>
+        <span class="text-sm text-muted tabular-nums">
+          {book && t.progress?.watched ? "✓ " : ""}{duration(t.info?.duration_secs)}
+        </span>
+      </button>
+    {/each}
+  </div>
+{/if}
