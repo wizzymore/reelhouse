@@ -46,9 +46,13 @@ The UI is identical everywhere. `web/src/platform.ts` is the only place that kno
 ## Run the server
 
 ```sh
-pnpm install && pnpm web:build
 cargo run --release -p reelhouse-server
 ```
+
+The server's build script builds the web UI (running `pnpm install` first if needed) and puts it in
+`target/<profile>/web`, next to the binary, which is where the server serves it from. To ship the server, copy the
+binary together with that `web/` folder. Set `REELHOUSE_SKIP_WEB_BUILD=1` to build without Node; `--web-dir`
+serves a UI from any other folder.
 
 Open the URL it prints (`http://reelhouse-<id>.local:7480`), go to **Settings → Add library** and pick a folder
 on the server. Options (also as `REELHOUSE_*` environment variables): `--port`, `--name`, `--data-dir`,

@@ -38,7 +38,8 @@ struct Args {
     #[arg(long, env = "REELHOUSE_DATA_DIR")]
     data_dir: Option<PathBuf>,
 
-    /// Built web UI (`web/dist`). Defaults to `web` next to the binary, then `./web/dist`.
+    /// Serve the web UI from this folder instead of the `web/` folder the
+    /// build places next to the binary.
     #[arg(long, env = "REELHOUSE_WEB_DIR")]
     web_dir: Option<PathBuf>,
 
@@ -55,20 +56,6 @@ fn default_data_dir() -> PathBuf {
     directories::ProjectDirs::from("", "", "reelhouse")
         .map(|d| d.data_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("reelhouse-data"))
-}
-
-fn find_web_dir(explicit: Option<PathBuf>) -> Option<PathBuf> {
-    let candidates = explicit
-        .into_iter()
-        .chain(
-            std::env::current_exe()
-                .ok()
-                .and_then(|e| e.parent().map(|p| p.join("web"))),
-        )
-        .chain([PathBuf::from("web/dist")]);
-    candidates
-        .into_iter()
-        .find(|p| p.join("index.html").is_file())
 }
 
 #[tokio::main]
@@ -145,14 +132,21 @@ async fn main() -> Result<()> {
     let mut app = Router::new()
         .nest("/api", api::router())
         .with_state(state.clone());
-    match find_web_dir(args.web_dir.clone()) {
+    // The build script puts the UI in `web/` next to the binary.
+    let web_dir = args.web_dir.clone().or_else(|| {
+        std::env::current_exe()
+            .ok()?
+            .parent()
+            .map(|p| p.join("web"))
+    });
+    match web_dir.filter(|d| d.join("index.html").is_file()) {
         Some(dir) => {
             tracing::info!("serving web UI from {}", dir.display());
             let index = dir.join("index.html");
             app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
         }
         None => tracing::warn!(
-            "web UI not found; build it with `pnpm web:build` or pass --web-dir"
+            "web UI not found next to the binary (was it built with REELHOUSE_SKIP_WEB_BUILD?); pass --web-dir to serve one"
         ),
     }
     let app = app

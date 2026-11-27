@@ -1,0 +1,85 @@
+//! Build the web UI at compile time and place it in `web/` next to the
+//! server binary (`target/<profile>/web`), where the server serves it from.
+//!
+//! Set `REELHOUSE_SKIP_WEB_BUILD=1` to skip this (e.g. CI jobs without Node);
+//! pass `--web-dir` at runtime to serve a UI from elsewhere.
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn main() {
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let root = manifest
+        .join("../..")
+        .canonicalize()
+        .expect("workspace root");
+    let web = root.join("web");
+
+    println!("cargo::rerun-if-env-changed=REELHOUSE_SKIP_WEB_BUILD");
+    for p in [
+        "web/src",
+        "web/index.html",
+        "web/package.json",
+        "web/vite.config.js",
+        "pnpm-lock.yaml",
+    ] {
+        println!("cargo::rerun-if-changed={}", root.join(p).display());
+    }
+    if env::var_os("REELHOUSE_SKIP_WEB_BUILD").is_some_and(|v| v != "0") {
+        return;
+    }
+
+    let out = profile_dir().join("web");
+    // Re-run if someone deletes the built UI from target/.
+    println!(
+        "cargo::rerun-if-changed={}",
+        out.join("index.html").display()
+    );
+
+    if !web.join("node_modules").is_dir() {
+        run(
+            Command::new("pnpm")
+                .args(["install", "--frozen-lockfile"])
+                .current_dir(&root),
+            "pnpm install",
+        );
+    }
+    run(
+        Command::new("pnpm")
+            .args([
+                "exec",
+                "vite",
+                "build",
+                "--emptyOutDir",
+                "--logLevel",
+                "warn",
+                "--outDir",
+            ])
+            .arg(&out)
+            .current_dir(&web),
+        "vite build",
+    );
+}
+
+/// `target/<profile>` (or `target/<triple>/<profile>`): the directory the
+/// binary lands in. OUT_DIR is `<that>/build/<pkg>-<hash>/out`.
+fn profile_dir() -> PathBuf {
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    out.ancestors()
+        .nth(3)
+        .map(Path::to_path_buf)
+        .expect("unexpected OUT_DIR layout")
+}
+
+fn run(cmd: &mut Command, what: &str) {
+    match cmd.status() {
+        Ok(s) if s.success() => {}
+        Ok(s) => panic!(
+            "{what} failed ({s}). Set REELHOUSE_SKIP_WEB_BUILD=1 to build without the web UI."
+        ),
+        Err(e) => panic!(
+            "could not run {what}: {e}. Install Node and pnpm, or set REELHOUSE_SKIP_WEB_BUILD=1 to build without the web UI."
+        ),
+    }
+}
