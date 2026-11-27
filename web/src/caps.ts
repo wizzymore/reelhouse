@@ -35,6 +35,11 @@ const TEN_BIT = [
   'video/webm; codecs="vp09.02.10.10"',
 ];
 
+function isChromium(): boolean {
+  // `userAgentData` only exists in Chromium; the UA check covers older versions.
+  return "userAgentData" in navigator || /\b(Chrome|Chromium)\//.test(navigator.userAgent);
+}
+
 let cached: ClientCaps | null = null;
 
 export function detectCaps(): ClientCaps {
@@ -61,9 +66,12 @@ export function detectCaps(): ClientCaps {
     audio_codecs,
     ten_bit: TEN_BIT.some(supports),
     max_height: maxHeight > 0 ? maxHeight : null,
-    // Native HLS (Safari, WKWebView). Their player rejects progressive live
-    // streams, so the server sends those as HLS instead.
-    hls: video.canPlayType("application/vnd.apple.mpegurl") !== "",
+    // Native HLS (Safari, WKWebView, WebKitGTK). Apple's player rejects
+    // progressive live streams, so the server sends those as HLS instead.
+    // Recent Chromium also answers canPlayType for HLS, but fails on our
+    // streams (DEMUXER_ERROR_COULD_NOT_PARSE) and plays progressive ones fine,
+    // so it never gets HLS. The one place we look at the user agent.
+    hls: video.canPlayType("application/vnd.apple.mpegurl") !== "" && !isChromium(),
   };
   return cached;
 }

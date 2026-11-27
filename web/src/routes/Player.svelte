@@ -56,6 +56,9 @@
   let audioTrack = $state<number | null>(null);
   let scrub = $state<number | null>(null);
   let fallbackTried = false;
+  /** HLS failed once in this player: use progressive streams from now on. */
+  let hlsFailed = false;
+  let errorDetail = $state("");
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let saveTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -67,7 +70,8 @@
   async function load(startAt: number, force = false) {
     error = "";
     buffering = true;
-    decision = await api.playback(id, { caps: detectCaps(), audio_track: audioTrack, force_transcode: force });
+    const caps = { ...detectCaps(), hls: detectCaps().hls && !hlsFailed };
+    decision = await api.playback(id, { caps, audio_track: audioTrack, force_transcode: force });
     audioTrack = decision.audio_track;
     setSource(startAt);
   }
@@ -130,13 +134,20 @@
   }
 
   function onError() {
-    // The client claimed support but couldn't play it (e.g. an odd profile):
-    // retry once with a full server-side transcode.
-    if (!fallbackTried && decision?.mode !== "transcode") {
+    const detail = video?.error?.message;
+    if (detail) console.warn(`playback failed (${decision?.mode}, ${decision?.url}): ${detail}`);
+    // 1. An HLS stream that won't play: same plan as a progressive stream.
+    if (!hlsFailed && decision?.mime === "application/vnd.apple.mpegurl") {
+      hlsFailed = true;
+      void load(position);
+    // 2. The client claimed support but couldn't play it (e.g. an odd
+    //    profile): retry once with a full server-side transcode.
+    } else if (!fallbackTried && decision?.mode !== "transcode") {
       fallbackTried = true;
-      load(position, true);
+      void load(position, true);
     } else {
-      error = video?.error?.message || "This video could not be played.";
+      error = "This video could not be played on this device.";
+      errorDetail = detail ?? "";
       buffering = false;
     }
   }
@@ -278,6 +289,7 @@
   {#if error}
     <div class="absolute inset-0 grid place-content-center gap-3 bg-black/65 text-center">
       <p>{error}</p>
+      {#if errorDetail}<p class="text-sm text-muted">{errorDetail}</p>{/if}
       <Button onclick={back}>Back</Button>
     </div>
   {/if}
