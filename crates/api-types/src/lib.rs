@@ -202,6 +202,11 @@ pub struct ClientCaps {
     pub ten_bit: bool,
     /// Optional cap on output height (e.g. 1080 on a weak machine).
     pub max_height: Option<u32>,
+    /// The player plays HLS natively (Safari / WKWebView). Live remuxes and
+    /// transcodes are then delivered as HLS, because Apple's player refuses
+    /// progressive streams without byte-range support.
+    #[serde(default)]
+    pub hls: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

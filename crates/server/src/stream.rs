@@ -4,13 +4,14 @@
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use api_types::{PlaybackDecision, PlaybackMode, PlaybackRequest, SubtitleRef};
+use api_types::{MediaInfo, PlaybackDecision, PlaybackMode, PlaybackRequest, SubtitleRef};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
+use media::ffmpeg::StreamOutput;
 use media::{Plan, StreamAction};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
@@ -86,8 +87,14 @@ pub async fn playback(
             Some(StreamAction::Copy) => "copy",
             Some(StreamAction::Encode { codec, .. }) => codec,
         };
+        // Apple's player only plays live streams as HLS.
+        let endpoint = if req.caps.hls && plan.container == "mp4" {
+            "hls"
+        } else {
+            "stream"
+        };
         let mut url = format!(
-            "/api/items/{id}/stream?c={}&v={v}&a={a}&t={}",
+            "/api/items/{id}/{endpoint}?c={}&v={v}&a={a}&t={}",
             plan.container, plan.audio_track
         );
         if let Some(h) = plan.scale_height {
@@ -96,13 +103,17 @@ pub async fn playback(
         url
     };
     tracing::info!(item = id, mode = ?plan.mode, "{}", plan.reason);
-    Ok(Json(decision(
+    let mut d = decision(
         &plan,
         url,
         info.duration_secs,
         plan.reason.clone(),
         subtitles,
-    )))
+    );
+    if d.url.contains("/hls?") {
+        d.mime = "application/vnd.apple.mpegurl".into();
+    }
+    Ok(Json(d))
 }
 
 fn decision(
@@ -127,7 +138,7 @@ fn decision(
     }
 }
 
-async fn serve_file(path: PathBuf, req: Request) -> Response {
+pub async fn serve_file(path: PathBuf, req: Request) -> Response {
     match ServeFile::new(path).oneshot(req).await {
         Ok(res) => res.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -186,11 +197,18 @@ pub struct StreamQuery {
     start: f64,
 }
 
-pub async fn live_stream(
-    State(s): State<AppState>,
-    Path(id): Path<i64>,
-    Query(q): Query<StreamQuery>,
-) -> ApiResult<Response> {
+impl StreamQuery {
+    pub fn start(&self) -> f64 {
+        self.start.max(0.0)
+    }
+}
+
+/// Load an item and rebuild the stream plan described by the query string.
+pub fn plan_from_query(
+    s: &AppState,
+    id: i64,
+    q: &StreamQuery,
+) -> ApiResult<(library::db::ItemFiles, MediaInfo, Plan)> {
     let files =
         s.db.item_files(id)?
             .ok_or_else(|| ApiError::not_found("item"))?;
@@ -251,8 +269,17 @@ pub async fn live_stream(
         scale_height: q.h,
         reason: String::new(),
     };
+    Ok((files, info, plan))
+}
 
-    let args = media::ffmpeg::stream_args(&files.path, q.start.max(0.0), &plan, &info);
+/// Progressive fMP4/WebM stream on the response body (Chromium, Firefox).
+pub async fn live_stream(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<StreamQuery>,
+) -> ApiResult<Response> {
+    let (files, info, plan) = plan_from_query(&s, id, &q)?;
+    let args = media::ffmpeg::stream_args(&files.path, q.start(), &plan, &info, StreamOutput::Pipe);
     tracing::debug!("stream {id}: ffmpeg {}", args.join(" "));
     let mut child = Command::new("ffmpeg")
         .args(&args)

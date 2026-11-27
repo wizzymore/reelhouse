@@ -286,6 +286,7 @@ mod tests {
             audio_codecs: vec!["aac".into(), "mp3".into(), "opus".into(), "flac".into()],
             ten_bit: true,
             max_height: None,
+            hls: false,
         }
     }
 
@@ -297,6 +298,7 @@ mod tests {
             audio_codecs: vec!["opus".into(), "vorbis".into(), "flac".into(), "mp3".into()],
             ten_bit: true,
             max_height: None,
+            hls: false,
         }
     }
 

@@ -16,6 +16,7 @@ use futures::{Stream, StreamExt};
 use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
 
+use crate::hls;
 use crate::jobs;
 use crate::state::AppState;
 use crate::stream;
@@ -67,6 +68,8 @@ pub fn router() -> Router<AppState> {
         .route("/items/{id}/file", get(stream::original_file))
         .route("/items/{id}/optimized/file", get(stream::optimized_file))
         .route("/items/{id}/stream", get(stream::live_stream))
+        .route("/items/{id}/hls", get(hls::start))
+        .route("/hls/{sid}/{file}", get(hls::serve))
         .route("/items/{id}/subtitles/{index}", get(stream::subtitles))
         .route("/items/{id}/progress", put(set_progress))
         .route("/items/{id}/optimize", post(optimize_item))

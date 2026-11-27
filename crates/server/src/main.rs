@@ -1,6 +1,7 @@
 //! Reelhouse media server.
 
 mod api;
+mod hls;
 mod jobs;
 mod state;
 mod stream;
@@ -119,9 +120,11 @@ async fn main() -> Result<()> {
         events,
         jobs: jobs::Jobs::new(),
         watcher: watch::Watcher::new(),
+        hls: hls::HlsSessions::new(data_dir.join("hls"))?,
     }));
 
     jobs::start(state.clone());
+    hls::HlsSessions::start_reaper(state.clone());
     state.watcher.start(state.clone());
     for lib in state.db.libraries()? {
         state.watcher.watch(lib.id, Path::new(&lib.path));
@@ -178,9 +181,25 @@ async fn main() -> Result<()> {
         .with_context(|| format!("binding {addr}"))?;
     tracing::info!(name = %info.name, id = %info.id, data = %data_dir.display(), "listening on http://{addr}");
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await?;
+    // Stop live transcodes now rather than leaving ffmpeg running.
+    state.hls.stop_all().await;
+    tracing::info!("stopped");
     Ok(())
+}
+
+/// Ctrl+C, or SIGTERM (what `kill`, launchd and systemd send).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
 }

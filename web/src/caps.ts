@@ -61,6 +61,9 @@ export function detectCaps(): ClientCaps {
     audio_codecs,
     ten_bit: TEN_BIT.some(supports),
     max_height: maxHeight > 0 ? maxHeight : null,
+    // Native HLS (Safari, WKWebView). Their player rejects progressive live
+    // streams, so the server sends those as HLS instead.
+    hls: video.canPlayType("application/vnd.apple.mpegurl") !== "",
   };
   return cached;
 }

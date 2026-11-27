@@ -128,12 +128,37 @@ fn audio_encode_args(encoder: &str, channels: u32) -> Vec<String> {
     }
 }
 
-/// Live stream for remux/transcode, written to stdout. `start` seeks the input.
-pub fn stream_args(input: &Path, start: f64, plan: &Plan, info: &MediaInfo) -> Vec<String> {
+/// Where a live remux/transcode goes.
+pub enum StreamOutput<'a> {
+    /// Progressive fragmented MP4 / WebM on stdout. Fine for Chromium and
+    /// Firefox; Apple's player rejects it (it needs byte ranges).
+    Pipe,
+    /// HLS with fMP4 segments written to `dir` (`index.m3u8`, `init.mp4`,
+    /// `segNNNNN.m4s`). What Safari / WKWebView play natively.
+    Hls { dir: &'a Path },
+}
+
+/// HLS segment length in seconds.
+pub const HLS_SEGMENT_SECS: u32 = 4;
+
+/// Live remux/transcode. `start` seeks the input.
+pub fn stream_args(
+    input: &Path,
+    start: f64,
+    plan: &Plan,
+    info: &MediaInfo,
+    output: StreamOutput,
+) -> Vec<String> {
     let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin"]
         .map(s)
         .to_vec();
     a.extend(pre_input_args(&plan.video));
+    if matches!(output, StreamOutput::Hls { .. }) {
+        // Segments go to disk instead of a socket, so nothing slows ffmpeg
+        // down: cap it at 2× realtime after a 30 s head start, so a stopped
+        // or seeked-away session doesn't remux the whole film in the background.
+        a.extend(["-readrate", "2", "-readrate_initial_burst", "30"].map(s));
+    }
     if start > 0.0 {
         a.extend([s("-ss"), format!("{start:.3}")]);
     }
@@ -174,21 +199,48 @@ pub fn stream_args(input: &Path, start: f64, plan: &Plan, info: &MediaInfo) -> V
         None => {}
     }
 
-    if plan.container == "webm" {
-        a.extend(["-f", "webm", "-cluster_time_limit", "2000", "-live", "1"].map(s));
-    } else {
-        // Fragmented MP4 so the browser can start playing before the end.
-        a.extend(
-            [
-                "-f",
-                "mp4",
-                "-movflags",
-                "frag_keyframe+empty_moov+default_base_moof",
-            ]
-            .map(s),
-        );
+    match output {
+        StreamOutput::Hls { dir } => {
+            a.extend(["-f", "hls", "-hls_time"].map(s));
+            a.push(HLS_SEGMENT_SECS.to_string());
+            a.extend(
+                [
+                    "-hls_segment_type",
+                    "fmp4",
+                    "-hls_fmp4_init_filename",
+                    "init.mp4",
+                    // EVENT: segments are only ever appended, so the player can
+                    // seek back within what has been produced so far.
+                    "-hls_playlist_type",
+                    "event",
+                    // temp_file: a segment appears in the playlist only once complete.
+                    "-hls_flags",
+                    "independent_segments+temp_file",
+                    "-hls_segment_filename",
+                ]
+                .map(s),
+            );
+            a.push(path_arg(&dir.join("seg%05d.m4s")));
+            a.push(path_arg(&dir.join("index.m3u8")));
+        }
+        StreamOutput::Pipe if plan.container == "webm" => {
+            a.extend(["-f", "webm", "-cluster_time_limit", "2000", "-live", "1"].map(s));
+            a.push(s("pipe:1"));
+        }
+        StreamOutput::Pipe => {
+            // Fragmented MP4 so the browser can start playing before the end.
+            a.extend(
+                [
+                    "-f",
+                    "mp4",
+                    "-movflags",
+                    "frag_keyframe+empty_moov+default_base_moof",
+                ]
+                .map(s),
+            );
+            a.push(s("pipe:1"));
+        }
     }
-    a.push(s("pipe:1"));
     a
 }
 
@@ -449,11 +501,34 @@ mod tests {
             scale_height: None,
             reason: String::new(),
         };
-        let a = stream_args(Path::new("/m/x.mkv"), 61.5, &plan, &info()).join(" ");
+        let a = stream_args(
+            Path::new("/m/x.mkv"),
+            61.5,
+            &plan,
+            &info(),
+            StreamOutput::Pipe,
+        )
+        .join(" ");
         assert!(a.contains("-ss 61.500 -i /m/x.mkv"));
         assert!(a.contains("-c:v copy -tag:v hvc1"));
         assert!(a.contains("-c:a aac -b:a 384k -ac 6"));
         assert!(a.ends_with("frag_keyframe+empty_moov+default_base_moof pipe:1"));
+        assert!(!a.contains("-readrate"));
+
+        let hls = stream_args(
+            Path::new("/m/x.mkv"),
+            0.0,
+            &plan,
+            &info(),
+            StreamOutput::Hls {
+                dir: Path::new("/tmp/s1"),
+            },
+        )
+        .join(" ");
+        assert!(hls.contains("-readrate 2 -readrate_initial_burst 30 -i /m/x.mkv"));
+        assert!(hls.contains("-c:v copy -tag:v hvc1"));
+        assert!(hls.contains("-hls_segment_type fmp4"));
+        assert!(hls.ends_with("-hls_segment_filename /tmp/s1/seg%05d.m4s /tmp/s1/index.m3u8"));
     }
 
     #[test]

@@ -15,22 +15,23 @@ browser UI that is the same app.
          ▲ discovery                       ▲ HTTP
 ┌────────┴──────── any PC ─────┐  ┌────────┴──── any browser ───┐
 │ Reelhouse desktop app        │  │ the same web UI, served by   │
-│ Tauri 3 + bundled Chromium   │  │ the server                   │
-│ (CEF), same web UI bundled   │  └──────────────────────────────┘
+│ Tauri 3: system webview on   │  │ the server                   │
+│ macOS/Windows, Chromium on   │
+│ Linux; same web UI bundled   │  └──────────────────────────────┘
 └──────────────────────────────┘
 ```
 
 ## Layout
 
-| Path               | What                                                                         |
-| ------------------ | ---------------------------------------------------------------------------- |
-| `crates/api-types` | Types shared by server, client and UI (TypeScript generated with ts-rs)      |
-| `crates/discovery` | mDNS announce/browse + UDP broadcast fallback                                |
-| `crates/media`     | ffprobe parsing, playback decisions, ffmpeg command lines, encoder detection |
-| `crates/library`   | SQLite storage, file-name parsing, folder scanning                           |
-| `crates/server`    | The `reelhouse-server` binary                                                |
-| `web/`             | Svelte 5 UI, used by both the browser and the desktop app                    |
-| `client/`          | Tauri 3 desktop app using the CEF (Chromium) runtime                         |
+| Path               | What                                                                          |
+| ------------------ | ----------------------------------------------------------------------------- |
+| `crates/api-types` | Types shared by server, client and UI (TypeScript generated with ts-rs)       |
+| `crates/discovery` | mDNS announce/browse + UDP broadcast fallback                                 |
+| `crates/media`     | ffprobe parsing, playback decisions, ffmpeg command lines, encoder detection  |
+| `crates/library`   | SQLite storage, file-name parsing, folder scanning                            |
+| `crates/server`    | The `reelhouse-server` binary                                                 |
+| `web/`             | Svelte 5 UI, used by both the browser and the desktop app                     |
+| `client/`          | Tauri 3 desktop app: system webview on macOS/Windows, CEF (Chromium) on Linux |
 
 The UI is identical everywhere. `web/src/platform.ts` is the only place that knows whether it runs in a browser
 (talk to the origin that served the page) or the desktop app (discover and remember a server).
@@ -39,9 +40,8 @@ The UI is identical everywhere. `web/src/platform.ts` is the only place that kno
 
 - Rust 1.95+, Node 20+ and pnpm
 - **ffmpeg and ffprobe** on the server's `PATH` (`brew install ffmpeg`, `apt install ffmpeg`, …)
-- For the desktop app: CMake and Ninja on macOS and Windows. The first build downloads the CEF binary
-  distribution (~1 GB) into `~/Library/Caches/tauri-cef` (macOS), `~/.cache/tauri-cef` (Linux) or
-  `%LOCALAPPDATA%\tauri-cef` (Windows).
+- For the desktop app on Linux: the first build downloads the CEF (Chromium) binary distribution (~1 GB) into
+  `~/.cache/tauri-cef`. macOS and Windows use the system webview and need nothing extra.
 
 ## Run the server
 
@@ -102,7 +102,9 @@ The player reports what it can decode (`web/src/caps.ts`, using `MediaSource.isT
 then picks the cheapest option (`crates/media/src/decide.rs`):
 
 1. **Direct play.** The file is served as-is with HTTP range requests and native seeking.
-2. **Remux.** Streams are copied into fragmented MP4 or WebM (e.g. MKV → MP4).
+2. **Remux.** Streams are copied into fragmented MP4 or WebM (e.g. MKV → MP4). Players with native HLS
+   (Safari, the macOS app) get it as HLS instead (`crates/server/src/hls.rs`), because Apple's player rejects
+   progressive streams without byte ranges. HLS sessions are keyed by URL and stopped after 60 s idle.
 3. **Audio conversion.** Video is copied and the audio is re-encoded (DTS/TrueHD/AC-3 → AAC or Opus).
 4. **Transcode.** Video is encoded with hardware when available (VideoToolbox, NVENC, QSV, VAAPI), otherwise
    x264 / libvpx-vp9 / SVT-AV1. Seeking restarts the stream at the new position.
@@ -110,21 +112,21 @@ then picks the cheapest option (`crates/media/src/decide.rs`):
 **Optimize** (per item) writes a browser-friendly copy in the background so later playback is always direct.
 The two profiles are H.264/AAC MP4 and AV1/Opus WebM.
 
-## ⚠️ The desktop app and H.264
+## Desktop app: which engine plays video
 
-The desktop app ships stock Chromium (CEF), which is built **without proprietary codecs**. On a real run it
-reports: AV1, VP9, VP8, Opus, FLAC, MP3, MP4/WebM containers. It has **no H.264, HEVC or AAC**. That's a
-patent-licensing decision in Chromium's open-source builds, not a Reelhouse bug. The server handles it, but
-there is a cost:
+| Platform | Engine                                 | H.264 / HEVC / AAC                                                |
+| -------- | -------------------------------------- | ----------------------------------------------------------------- |
+| macOS    | WKWebView (system)                     | Yes, hardware decoding, HDR included. Live streams arrive as HLS. |
+| Windows  | WebView2 (system, Chromium-based Edge) | H.264/AAC yes; HEVC if the HEVC Video Extensions are installed    |
+| Linux    | Bundled Chromium (CEF)                 | **No.** Stock CEF is built without proprietary codecs             |
 
-- H.264/HEVC files are transcoded live to **VP9/Opus WebM** for the desktop app. libvpx-vp9 in realtime mode
-  manages ~13× realtime at 720p on an M-series Mac, but 4K will struggle. There's no hardware VP9/AV1 _encoder_
-  on Macs; NVIDIA (RTX 40+) and Intel Arc have AV1 encoders, which the server prefers when present.
-- **Optimize with AV1/Opus** gives you files that every client, including the desktop app, plays directly.
-- Or build CEF with `proprietary_codecs=true ffmpeg_branding=Chrome` and point `CEF_PATH` at it when building
-  the client. You are then responsible for codec licensing.
+On Linux the server therefore transcodes H.264/HEVC live to **VP9/Opus WebM** (libvpx-vp9 manages ~13× realtime
+at 720p on an M-series Mac; 4K will struggle). **Optimize with AV1/Opus** gives files the Linux app plays
+directly. Building CEF with `proprietary_codecs=true ffmpeg_branding=Chrome` and pointing `CEF_PATH` at it
+also fixes it, at the cost of a multi-hour Chromium build and taking on codec licensing yourself.
 
-Browsers (Chrome, Edge, Safari, Firefox) do have H.264/AAC and mostly get direct play or a cheap remux.
+The macOS app declares `NSLocalNetworkUsageDescription` and the `_reelhouse._tcp` Bonjour service
+(`client/src-tauri/Info.plist`), so macOS asks once for Local Network access.
 
 ## Not done yet
 
@@ -134,6 +136,6 @@ Browsers (Chrome, Edge, Safari, Firefox) do have H.264/AAC and mostly get direct
   the video.
 - Image subtitles (PGS/VobSub) are listed but not shown (that needs burn-in). HDR is converted to 8-bit
   without tone mapping when transcoding.
-- No trickplay previews on the seek bar, and no HLS. Live streams are progressive fMP4/WebM.
+- No trickplay previews on the seek bar.
 - Renaming the server updates the API immediately; mDNS picks the new name up on restart.
-- The desktop app is on **Tauri 3 alpha**, since the CEF runtime only exists there.
+- The desktop app is on **Tauri 3 alpha**, since the CEF runtime (used on Linux) only exists there.

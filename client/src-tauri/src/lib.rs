@@ -1,12 +1,12 @@
-//! Reelhouse desktop client: the shared web UI running in a bundled Chromium
-//! (CEF), plus native LAN discovery.
+//! Reelhouse desktop client: the shared web UI plus native LAN discovery.
+//!
+//! The webview engine depends on the platform (see Cargo.toml): the system
+//! webview on macOS and Windows, bundled Chromium (CEF) on Linux.
 
 use std::time::Duration;
 
 use api_types::DiscoveredServer;
 use tauri::{WebviewUrl, WebviewWindowBuilder};
-use tauri_runtime_cef::cef::{ContentSettingTypes, ContentSettingValues};
-use tauri_runtime_cef::{AutoplayPolicy, Cef};
 
 /// Find Reelhouse servers on the LAN (mDNS + UDP broadcast).
 #[tauri::command]
@@ -17,9 +17,20 @@ async fn discover_servers(timeout_ms: Option<u64>) -> Result<Vec<DiscoveredServe
         .map_err(|e| e.to_string())
 }
 
-pub fn run() {
-    let cef = Cef::default()
-        // A media player: start playback without waiting for a click.
+/// macOS / Windows: the system webview, which has the OS's H.264/HEVC/AAC decoders.
+#[cfg(any(target_os = "macos", windows))]
+fn runtime() -> tauri_runtime_wry::Wry {
+    tauri_runtime_wry::Wry::default()
+}
+
+/// Linux: bundled Chromium, configured for a media player on the LAN.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn runtime() -> tauri_runtime_cef::Cef {
+    use tauri_runtime_cef::cef::{ContentSettingTypes, ContentSettingValues};
+    use tauri_runtime_cef::{AutoplayPolicy, Cef};
+
+    Cef::default()
+        // Start playback without waiting for a click.
         .autoplay(AutoplayPolicy::NoUserGestureRequired)
         // The UI (http://tauri.localhost) talks to the server on a LAN
         // address. Don't let Chromium's Local Network Access checks prompt
@@ -31,18 +42,20 @@ pub fn run() {
         .default_content_setting(
             ContentSettingTypes::LOCAL_NETWORK,
             ContentSettingValues::ALLOW,
-        );
+        )
+}
 
+pub fn run() {
     tauri::Builder::default()
-        .runtime(cef)
+        .runtime(runtime())
         .invoke_handler(tauri::generate_handler![discover_servers])
         .setup(|app| {
             let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Reelhouse")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(720.0, 480.0);
-            // Mirror the UI's console to the terminal in development builds.
-            #[cfg(debug_assertions)]
+            // CEF: mirror the UI's console to the terminal in development builds.
+            #[cfg(all(debug_assertions, not(any(target_os = "macos", windows))))]
             let builder = {
                 use tauri_runtime_cef::WebviewWindowBuilderCefExt;
                 builder.on_console_message(|m| eprintln!("[ui] {}", m.message))

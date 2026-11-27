@@ -26,4 +26,10 @@ ten_bit: boolean,
 /**
  * Optional cap on output height (e.g. 1080 on a weak machine).
  */
-max_height: number | null, };
+max_height: number | null, 
+/**
+ * The player plays HLS natively (Safari / WKWebView). Live remuxes and
+ * transcodes are then delivered as HLS, because Apple's player refuses
+ * progressive streams without byte-range support.
+ */
+hls: boolean, };

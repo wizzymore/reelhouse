@@ -6,6 +6,7 @@ use library::Db;
 use media::Encoders;
 use tokio::sync::broadcast;
 
+use crate::hls::HlsSessions;
 use crate::jobs::Jobs;
 use crate::watch::Watcher;
 
@@ -23,6 +24,7 @@ pub struct Inner {
     pub events: broadcast::Sender<ServerEvent>,
     pub jobs: Jobs,
     pub watcher: Watcher,
+    pub hls: HlsSessions,
 }
 
 impl std::ops::Deref for AppState {
