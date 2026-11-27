@@ -11,8 +11,9 @@
 # desktop app's update packages; the public key is in tauri.conf.json.
 #
 # Server packages include static ffmpeg/ffprobe (see licenses/FFMPEG.md), so
-# nothing else needs installing. Nothing is code-signed yet: macOS asks users
-# to right-click → Open the first time, Windows SmartScreen shows
+# nothing else needs installing. Nothing is code-signed yet: macOS blocks the
+# first open ("Not Opened"; System Settings → Privacy & Security → Open
+# Anyway), Windows SmartScreen shows
 # "More info → Run anyway".
 name: Package
 

@@ -85,7 +85,8 @@ Drag **Reelhouse Server.app** to Applications and open it: it starts the server 
 no terminal) and, on first launch, turns on start at login. Opening it again while it runs opens the web UI. The
 bundle carries the web UI and the Local Network permission text; with `--with-ffmpeg` it also carries ffmpeg
 (otherwise it uses the system's, e.g. `brew install ffmpeg`). The server always prefers an ffmpeg sitting next
-to its own binary. It is ad-hoc signed, so on other Macs the first open needs right-click → Open; set
+to its own binary. It is ad-hoc signed, so on other Macs the first open is blocked ("Not Opened"): click **Done**, then **System
+Settings → Privacy & Security → Open Anyway**. Set
 `SIGN_IDENTITY="Developer ID Application: …"` to sign it properly (then notarize the .dmg). The CLI commands
 above work on the bundled binary too: `"/Applications/Reelhouse Server.app/Contents/MacOS/reelhouse-server" status`.
 

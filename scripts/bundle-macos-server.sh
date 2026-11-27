@@ -14,8 +14,8 @@
 # Output in target/release/bundle/: "Reelhouse Server.app", the .dmg, and the
 # plain server (binary + web/ [+ ffmpeg]) in cli/.
 #
-# Signing: ad-hoc by default (other Macs need right-click > Open the first
-# time). Set SIGN_IDENTITY="Developer ID Application: …" to sign with your
+# Signing: ad-hoc by default (other Macs block the first open: System
+# Settings > Privacy & Security > Open Anyway). Set SIGN_IDENTITY="Developer ID Application: …" to sign with your
 # certificate (then notarize the .dmg with `xcrun notarytool`).
 set -euo pipefail
 
