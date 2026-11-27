@@ -26,6 +26,32 @@
   let controls = $state(true);
   let menu = $state<"subs" | "audio" | "info" | null>(null);
   let subIndex = $state<number | null>(null);
+  /** Lines of the subtitle cues showing right now (we render them ourselves). */
+  let cueLines = $state<string[]>([]);
+
+  // Load the track "hidden" so the browser parses and times the cues but
+  // doesn't draw them: native rendering sits at the bottom of the video,
+  // under our controls. We draw them in an overlay that moves above the controls.
+  function subtitleTrack(el: HTMLTrackElement) {
+    const track = el.track;
+    const update = () => {
+      cueLines = Array.from(track.activeCues ?? []).flatMap((c) =>
+        (c as VTTCue).text
+          .replace(/<[^>]+>/g, "")
+          .split("\n")
+          .filter((l) => l.trim()),
+      );
+    };
+    track.mode = "hidden";
+    track.addEventListener("cuechange", update);
+    el.addEventListener("load", () => (track.mode = "hidden"));
+    return {
+      destroy() {
+        track.removeEventListener("cuechange", update);
+        cueLines = [];
+      },
+    };
+  }
   let audioTrack = $state<number | null>(null);
   let scrub = $state<number | null>(null);
   let fallbackTried = false;
@@ -220,9 +246,15 @@
     onpause={saveProgress}
   >
     {#key subSrc}
-      {#if subSrc}<track kind="subtitles" src={subSrc} srclang={subtitle?.language ?? "und"} label={subtitle?.label} default />{/if}
+      {#if subSrc}<track kind="subtitles" src={subSrc} srclang={subtitle?.language ?? "und"} label={subtitle?.label} use:subtitleTrack />{/if}
     {/key}
   </video>
+
+  {#if cueLines.length}
+    <div class="subs" class:raised={controls} aria-live="polite">
+      {#each cueLines as line, i (i)}<span>{line}</span>{/each}
+    </div>
+  {/if}
 
   {#if buffering && !error}<div class="spinner"></div>{/if}
   {#if error}
@@ -310,7 +342,18 @@
   .player { position: fixed; inset: 0; background: #000; color: #fff; overflow: hidden; }
   .player.hide { cursor: none; }
   video { width: 100%; height: 100%; display: block; background: #000; }
-  video::cue { background: #000a; font-size: 1.15em; }
+  .subs {
+    position: absolute; left: 5%; right: 5%; bottom: 6%;
+    display: flex; flex-direction: column; align-items: center; gap: 0.15em;
+    font-size: clamp(18px, 2.6vw, 44px); line-height: 1.25; text-align: center;
+    pointer-events: none; transition: bottom 0.25s;
+  }
+  /* Clear the seek bar and buttons while they're visible. */
+  .subs.raised { bottom: 130px; }
+  .subs span {
+    background: #000b; color: #fff; padding: 0.05em 0.4em; border-radius: 4px;
+    text-shadow: 0 1px 2px #000;
+  }
 
   .top, .bottom { position: absolute; left: 0; right: 0; padding: 16px 24px; transition: opacity 0.25s; }
   .hide .top, .hide .bottom { opacity: 0; pointer-events: none; }
