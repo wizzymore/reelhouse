@@ -22,21 +22,14 @@ discovery = { path = "../../crates/discovery" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# The webview engine differs per platform (the Tauri CLI and tauri-build pick
-# the runtime per target from these):
-# - macOS / Windows: the system webview (WKWebView / WebView2). Both decode
-#   H.264, HEVC and AAC with the OS's hardware decoders, including HDR.
-# - Linux: bundled Chromium (CEF), to avoid WebKitGTK. Stock CEF has no
-#   H.264/HEVC/AAC, so the server transcodes those to VP9/Opus there.
-[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+# The system webview on every platform: WKWebView (macOS), WebView2
+# (Windows), WebKitGTK (Linux). All of them decode H.264, HEVC and AAC: the
+# first two with the OS's decoders, WebKitGTK through GStreamer plugins.
 tauri-runtime-wry = "3.0.0-alpha.6"
-
-[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
-tauri-runtime-cef = "3.0.0-alpha.7"
 
 [features]
 # Enable DevTools in release builds.
-devtools = ["tauri-runtime-wry/devtools", "tauri-runtime-cef/devtools"]
+devtools = ["tauri-runtime-wry/devtools"]
 
 [profile.release]
 codegen-units = 1
