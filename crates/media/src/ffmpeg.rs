@@ -1,0 +1,496 @@
+//! ffmpeg command lines. Kept as plain argument vectors so they are easy to
+//! unit test and to log.
+
+use std::path::Path;
+
+use api_types::{MediaInfo, OptimizeProfile};
+
+use crate::decide::{Plan, StreamAction};
+use crate::hw::{Encoders, VAAPI_DEVICE, is_hw_encoder};
+
+fn s(v: &str) -> String {
+    v.to_string()
+}
+
+fn path_arg(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// Bitrate budget for hardware encoders that don't do constant quality well.
+/// This is LAN streaming, so be generous.
+fn target_bitrate(height: u32) -> &'static str {
+    match height {
+        0..=576 => "6M",
+        577..=720 => "10M",
+        721..=1080 => "20M",
+        1081..=1440 => "30M",
+        _ => "45M",
+    }
+}
+
+/// Arguments that must go *before* `-i` for a given encoder.
+fn pre_input_args(video: &StreamAction) -> Vec<String> {
+    match video {
+        StreamAction::Encode { encoder, .. } if encoder.ends_with("vaapi") => {
+            vec![s("-vaapi_device"), s(VAAPI_DEVICE)]
+        }
+        _ => vec![],
+    }
+}
+
+fn video_encode_args(
+    encoder: &str,
+    out_height: u32,
+    scale: Option<u32>,
+    ten_bit_src: bool,
+) -> Vec<String> {
+    let mut a = Vec::new();
+
+    // Filters: optional downscale, then a pixel format every encoder accepts.
+    let mut vf = Vec::new();
+    if let Some(h) = scale {
+        vf.push(format!("scale=-2:{h}"));
+    }
+    if encoder.ends_with("vaapi") {
+        vf.push(s("format=nv12"));
+        vf.push(s("hwupload"));
+    } else if is_hw_encoder(encoder) || ten_bit_src || encoder == "libx264" {
+        vf.push(s(if is_hw_encoder(encoder) {
+            "format=nv12"
+        } else {
+            "format=yuv420p"
+        }));
+    }
+    if !vf.is_empty() {
+        a.extend([s("-vf"), vf.join(",")]);
+    }
+
+    a.extend([s("-c:v"), s(encoder)]);
+    let br = target_bitrate(out_height);
+    match encoder {
+        "libx264" => a.extend(["-preset", "veryfast", "-crf", "18", "-tune", "film"].map(s)),
+        "libvpx-vp9" => a.extend(
+            [
+                "-deadline",
+                "realtime",
+                "-cpu-used",
+                "8",
+                "-row-mt",
+                "1",
+                "-crf",
+                "24",
+                "-b:v",
+                "0",
+            ]
+            .map(s),
+        ),
+        "libsvtav1" => a.extend(["-preset", "10", "-crf", "28"].map(s)),
+        "libaom-av1" => {
+            a.extend(["-cpu-used", "8", "-row-mt", "1", "-crf", "30", "-b:v", "0"].map(s))
+        }
+        e if e.ends_with("nvenc") => a.extend([
+            s("-preset"),
+            s("p4"),
+            s("-rc"),
+            s("vbr"),
+            s("-cq"),
+            s("21"),
+            s("-b:v"),
+            s(br),
+        ]),
+        e if e.ends_with("videotoolbox") => a.extend([s("-b:v"), s(br), s("-allow_sw"), s("1")]),
+        e if e.ends_with("qsv") => a.extend([s("-global_quality"), s("21"), s("-b:v"), s(br)]),
+        e if e.ends_with("vaapi") => a.extend([s("-b:v"), s(br)]),
+        _ => {}
+    }
+    // Regular keyframes keep fragments small so playback starts quickly.
+    a.extend(["-g", "48", "-keyint_min", "48"].map(s));
+    if encoder.starts_with("h264") || encoder == "libx264" {
+        a.extend(["-profile:v", "high"].map(s));
+    }
+    a
+}
+
+fn audio_encode_args(encoder: &str, channels: u32) -> Vec<String> {
+    match encoder {
+        // Browsers downmix anyway; Opus multichannel layouts are fussy, so stereo.
+        "libopus" => ["-c:a", "libopus", "-b:a", "192k", "-ac", "2"]
+            .map(s)
+            .to_vec(),
+        _ => vec![
+            s("-c:a"),
+            s("aac"),
+            s("-b:a"),
+            s(if channels > 2 { "384k" } else { "192k" }),
+            s("-ac"),
+            channels.clamp(1, 6).to_string(),
+        ],
+    }
+}
+
+/// Live stream for remux/transcode, written to stdout. `start` seeks the input.
+pub fn stream_args(input: &Path, start: f64, plan: &Plan, info: &MediaInfo) -> Vec<String> {
+    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin"]
+        .map(s)
+        .to_vec();
+    a.extend(pre_input_args(&plan.video));
+    if start > 0.0 {
+        a.extend([s("-ss"), format!("{start:.3}")]);
+    }
+    a.extend([s("-i"), path_arg(input)]);
+    a.extend(["-map", "0:v:0"].map(s));
+    if plan.audio.is_some() {
+        a.extend([s("-map"), format!("0:a:{}", plan.audio_track)]);
+    }
+    a.extend(["-sn", "-dn", "-map_chapters", "-1"].map(s));
+
+    let video = info.video.clone().unwrap_or_default();
+    match &plan.video {
+        StreamAction::Copy => {
+            a.extend(["-c:v", "copy"].map(s));
+            if plan.video_codec == "hevc" && plan.container == "mp4" {
+                a.extend(["-tag:v", "hvc1"].map(s));
+            }
+        }
+        StreamAction::Encode { encoder, .. } => {
+            let out_h = plan.scale_height.unwrap_or(video.height);
+            a.extend(video_encode_args(
+                encoder,
+                out_h,
+                plan.scale_height,
+                video.bit_depth.unwrap_or(8) > 8,
+            ));
+        }
+    }
+    match &plan.audio {
+        Some(StreamAction::Copy) => a.extend(["-c:a", "copy"].map(s)),
+        Some(StreamAction::Encode { encoder, .. }) => {
+            let ch = info
+                .audio_tracks
+                .get(plan.audio_track as usize)
+                .map_or(2, |t| t.channels);
+            a.extend(audio_encode_args(encoder, ch));
+        }
+        None => {}
+    }
+
+    if plan.container == "webm" {
+        a.extend(["-f", "webm", "-cluster_time_limit", "2000", "-live", "1"].map(s));
+    } else {
+        // Fragmented MP4 so the browser can start playing before the end.
+        a.extend(
+            [
+                "-f",
+                "mp4",
+                "-movflags",
+                "frag_keyframe+empty_moov+default_base_moof",
+            ]
+            .map(s),
+        );
+    }
+    a.push(s("pipe:1"));
+    a
+}
+
+/// Grab one frame as a JPEG poster.
+pub fn thumbnail_args(input: &Path, at: f64, output: &Path) -> Vec<String> {
+    let mut a = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        .map(s)
+        .to_vec();
+    a.extend([s("-ss"), format!("{at:.2}"), s("-i"), path_arg(input)]);
+    a.extend(
+        [
+            "-frames:v",
+            "1",
+            "-vf",
+            "thumbnail=50,scale=640:-2",
+            "-q:v",
+            "4",
+        ]
+        .map(s),
+    );
+    a.push(path_arg(output));
+    a
+}
+
+/// Convert subtitle stream `index` to WebVTT on stdout. Shift it with
+/// [`shift_vtt`]: ffmpeg's input seeking does not move text subtitle
+/// timestamps reliably.
+pub fn subtitle_args(input: &Path, index: u32) -> Vec<String> {
+    let mut a = ["-hide_banner", "-loglevel", "error", "-nostdin"]
+        .map(s)
+        .to_vec();
+    a.extend([s("-i"), path_arg(input), s("-map"), format!("0:s:{index}")]);
+    a.extend(["-f", "webvtt", "pipe:1"].map(s));
+    a
+}
+
+fn parse_vtt_time(t: &str) -> Option<f64> {
+    let t = t.trim().replace(',', ".");
+    let parts: Vec<&str> = t.split(':').collect();
+    let (h, m, sec) = match parts.as_slice() {
+        [h, m, s] => (
+            h.parse::<f64>().ok()?,
+            m.parse::<f64>().ok()?,
+            s.parse::<f64>().ok()?,
+        ),
+        [m, s] => (0.0, m.parse::<f64>().ok()?, s.parse::<f64>().ok()?),
+        _ => return None,
+    };
+    Some(h * 3600.0 + m * 60.0 + sec)
+}
+
+fn fmt_vtt_time(t: f64) -> String {
+    let ms = (t.max(0.0) * 1000.0).round() as u64;
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+/// Move every cue `start` seconds earlier, dropping cues that end before 0.
+/// Used for live streams that begin at an offset (the player's clock starts at 0).
+pub fn shift_vtt(vtt: &str, start: f64) -> String {
+    if start <= 0.0 {
+        return vtt.to_string();
+    }
+    let mut out = String::with_capacity(vtt.len());
+    let mut blocks = vtt.split("\n\n");
+    if let Some(header) = blocks.next() {
+        out.push_str(header);
+    }
+    for block in blocks {
+        let mut lines = block.lines();
+        let mut kept = Vec::new();
+        let mut drop = false;
+        for line in lines.by_ref() {
+            if let Some((a, rest)) = line.split_once("-->") {
+                let (b, settings) = rest
+                    .trim_start()
+                    .split_once(' ')
+                    .unwrap_or((rest.trim(), ""));
+                match (parse_vtt_time(a), parse_vtt_time(b)) {
+                    (Some(a), Some(b)) if b - start > 0.0 => {
+                        let mut l = format!(
+                            "{} --> {}",
+                            fmt_vtt_time(a - start),
+                            fmt_vtt_time(b - start)
+                        );
+                        if !settings.is_empty() {
+                            l.push(' ');
+                            l.push_str(settings);
+                        }
+                        kept.push(l);
+                    }
+                    _ => drop = true,
+                }
+            } else {
+                kept.push(line.to_string());
+            }
+        }
+        if !drop && !kept.is_empty() {
+            out.push_str("\n\n");
+            out.push_str(&kept.join("\n"));
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// Output file extension for an optimize profile.
+pub fn optimize_extension(profile: OptimizeProfile) -> &'static str {
+    match profile {
+        OptimizeProfile::H264Aac => "mp4",
+        OptimizeProfile::Av1Opus => "webm",
+    }
+}
+
+/// Produce a browser friendly copy, re-encoding only what's needed.
+/// Progress is written to stdout in ffmpeg's `-progress` key=value format.
+pub fn optimize_args(
+    input: &Path,
+    output: &Path,
+    profile: OptimizeProfile,
+    info: &MediaInfo,
+    enc: &Encoders,
+) -> Vec<String> {
+    let video = info.video.clone().unwrap_or_default();
+    let eight_bit = video.bit_depth.unwrap_or(8) <= 8;
+    let (vcodec, acodec, aenc) = match profile {
+        OptimizeProfile::H264Aac => ("h264", "aac", "aac"),
+        OptimizeProfile::Av1Opus => ("av1", "opus", "libopus"),
+    };
+    // H.264 must be 8-bit to play everywhere; AV1 10-bit is fine.
+    let copy_video = video.codec == vcodec && (eight_bit || vcodec == "av1");
+    let video_action = if copy_video {
+        StreamAction::Copy
+    } else {
+        StreamAction::Encode {
+            codec: vcodec.into(),
+            encoder: enc
+                .video_encoder(vcodec)
+                .unwrap_or(if vcodec == "h264" {
+                    "libx264"
+                } else {
+                    "libsvtav1"
+                })
+                .into(),
+        }
+    };
+
+    let mut a = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        .map(s)
+        .to_vec();
+    a.extend(pre_input_args(&video_action));
+    a.extend([s("-i"), path_arg(input)]);
+    a.extend(["-map", "0:v:0", "-map", "0:a?", "-sn", "-dn"].map(s));
+    match &video_action {
+        StreamAction::Copy => a.extend(["-c:v", "copy"].map(s)),
+        StreamAction::Encode { encoder, .. } => {
+            let mut v = video_encode_args(encoder, video.height, None, !eight_bit);
+            // Offline job: trade speed for quality where the encoder allows it.
+            if encoder == "libx264"
+                && let Some(i) = v.iter().position(|x| x == "veryfast")
+            {
+                v[i] = s("slow");
+            }
+            if encoder == "libsvtav1"
+                && let Some(i) = v.iter().position(|x| x == "10")
+            {
+                v[i] = s("6");
+            }
+            a.extend(v);
+        }
+    }
+    // Per-track audio: copy if already the right codec, else convert.
+    for t in &info.audio_tracks {
+        let i = t.index;
+        if t.codec == acodec {
+            a.extend([format!("-c:a:{i}"), s("copy")]);
+        } else {
+            let mut args = audio_encode_args(aenc, t.channels);
+            // Rewrite "-c:a" → "-c:a:i" etc. so each track is configured separately.
+            for x in args.iter_mut() {
+                if x.starts_with('-') {
+                    *x = format!("{x}:{i}");
+                }
+            }
+            a.extend(args);
+        }
+    }
+    if profile == OptimizeProfile::H264Aac {
+        a.extend(["-movflags", "+faststart"].map(s));
+    }
+    a.extend(["-progress", "pipe:1", "-nostats"].map(s));
+    a.push(path_arg(output));
+    a
+}
+
+/// Parse `out_time_us=` lines from ffmpeg's `-progress` output.
+pub fn parse_progress_line(line: &str) -> Option<f64> {
+    let v = line
+        .strip_prefix("out_time_us=")
+        .or_else(|| line.strip_prefix("out_time_ms="))?;
+    v.trim().parse::<f64>().ok().map(|us| us / 1_000_000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use api_types::{AudioTrack, PlaybackMode, VideoInfo};
+
+    fn info() -> MediaInfo {
+        MediaInfo {
+            container: "mkv".into(),
+            video: Some(VideoInfo {
+                codec: "hevc".into(),
+                height: 2160,
+                bit_depth: Some(10),
+                ..Default::default()
+            }),
+            audio_tracks: vec![
+                AudioTrack {
+                    index: 0,
+                    codec: "truehd".into(),
+                    channels: 8,
+                    language: None,
+                    title: None,
+                    default: true,
+                },
+                AudioTrack {
+                    index: 1,
+                    codec: "aac".into(),
+                    channels: 2,
+                    language: None,
+                    title: None,
+                    default: false,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn remux_hevc_to_mp4_tags_hvc1() {
+        let plan = Plan {
+            mode: PlaybackMode::AudioTranscode,
+            container: "mp4".into(),
+            video: StreamAction::Copy,
+            audio: Some(StreamAction::Encode {
+                codec: "aac".into(),
+                encoder: "aac".into(),
+            }),
+            video_codec: "hevc".into(),
+            audio_codec: "aac".into(),
+            audio_track: 0,
+            scale_height: None,
+            reason: String::new(),
+        };
+        let a = stream_args(Path::new("/m/x.mkv"), 61.5, &plan, &info()).join(" ");
+        assert!(a.contains("-ss 61.500 -i /m/x.mkv"));
+        assert!(a.contains("-c:v copy -tag:v hvc1"));
+        assert!(a.contains("-c:a aac -b:a 384k -ac 6"));
+        assert!(a.ends_with("frag_keyframe+empty_moov+default_base_moof pipe:1"));
+    }
+
+    #[test]
+    fn optimize_converts_audio_per_track() {
+        let enc = Encoders {
+            backend: "none".into(),
+            working: ["libx264", "aac"].map(String::from).into(),
+        };
+        let a = optimize_args(
+            Path::new("in.mkv"),
+            Path::new("out.mp4"),
+            OptimizeProfile::H264Aac,
+            &info(),
+            &enc,
+        )
+        .join(" ");
+        assert!(a.contains("-c:v libx264"));
+        assert!(a.contains("-preset slow"));
+        assert!(a.contains("-c:a:0 aac -b:a:0 384k -ac:0 6"));
+        assert!(a.contains("-c:a:1 copy"));
+        assert!(a.contains("+faststart"));
+    }
+
+    #[test]
+    fn vtt_shift() {
+        let vtt = "WEBVTT\n\n00:01.000 --> 00:04.000\nGone\n\n00:20.000 --> 00:24.000 line:90%\nKept\n\n01:00:00.500 --> 01:00:01.000\nLate\n";
+        let out = shift_vtt(vtt, 10.0);
+        assert_eq!(
+            out,
+            "WEBVTT\n\n00:00:10.000 --> 00:00:14.000 line:90%\nKept\n\n00:59:50.500 --> 00:59:51.000\nLate\n"
+        );
+        assert_eq!(shift_vtt(vtt, 0.0), vtt);
+    }
+
+    #[test]
+    fn progress() {
+        assert_eq!(parse_progress_line("out_time_us=1500000"), Some(1.5));
+        assert_eq!(parse_progress_line("frame=10"), None);
+    }
+}

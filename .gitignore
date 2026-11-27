@@ -1,0 +1,6 @@
+/target
+/client/src-tauri/target
+/client/src-tauri/gen
+node_modules
+/web/dist
+.DS_Store

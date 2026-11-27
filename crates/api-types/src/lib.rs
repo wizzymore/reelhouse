@@ -1,0 +1,407 @@
+//! Types shared by the server, the Tauri client and (via ts-rs) the web UI.
+//!
+//! Regenerate the TypeScript bindings with `cargo test -p api-types`; they are
+//! written to `web/src/api/gen/` (see `.cargo/config.toml`).
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// mDNS service type the server announces and clients browse for.
+pub const MDNS_SERVICE_TYPE: &str = "_reelhouse._tcp.local.";
+/// UDP port used for the broadcast discovery fallback.
+pub const DISCOVERY_UDP_PORT: u16 = 47_481;
+/// Default HTTP port of the server.
+pub const DEFAULT_HTTP_PORT: u16 = 7_480;
+/// Magic payload a client broadcasts to find servers over UDP.
+pub const DISCOVERY_PROBE: &[u8] = b"REELHOUSE_DISCOVER_V1";
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ServerInfo {
+    /// Stable server identity, persisted in the data directory.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub hostname: String,
+    pub port: u16,
+}
+
+/// A server found on the LAN by a client.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+pub struct DiscoveredServer {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// Candidate base URLs, best first (e.g. `http://192.168.1.10:7480`).
+    pub urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum LibraryKind {
+    Movies,
+    Shows,
+}
+
+impl LibraryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Movies => "movies",
+            Self::Shows => "shows",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "movies" => Some(Self::Movies),
+            "shows" => Some(Self::Shows),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Library {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    pub kind: LibraryKind,
+    #[ts(type = "number")]
+    pub item_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct NewLibrary {
+    pub name: String,
+    pub path: String,
+    pub kind: LibraryKind,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum MediaKind {
+    Movie,
+    Episode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, Default, PartialEq)]
+#[ts(export)]
+pub struct VideoInfo {
+    pub codec: String,
+    pub profile: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub pix_fmt: Option<String>,
+    pub bit_depth: Option<u32>,
+    pub hdr: bool,
+    pub frame_rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct AudioTrack {
+    /// Position among the file's audio streams (`0:a:N` in ffmpeg terms).
+    pub index: u32,
+    pub codec: String,
+    pub channels: u32,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct SubtitleTrack {
+    /// Position among the file's subtitle streams (`0:s:N`).
+    pub index: u32,
+    pub codec: String,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    /// Text subtitles can be converted to WebVTT; image subtitles (PGS, VobSub) cannot.
+    pub text_based: bool,
+    pub default: bool,
+    pub forced: bool,
+}
+
+/// Technical description of a media file, as reported by ffprobe.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, Default, PartialEq)]
+#[ts(export)]
+pub struct MediaInfo {
+    /// Normalised container: `mp4`, `webm`, `mkv`, `avi`, `ts`, ...
+    pub container: String,
+    pub duration_secs: Option<f64>,
+    #[ts(type = "number | null")]
+    pub bitrate: Option<i64>,
+    pub video: Option<VideoInfo>,
+    pub audio_tracks: Vec<AudioTrack>,
+    pub subtitle_tracks: Vec<SubtitleTrack>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Progress {
+    pub position_secs: f64,
+    pub watched: bool,
+    #[ts(type = "number")]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct OptimizedVersion {
+    pub profile: OptimizeProfile,
+    #[ts(type = "number")]
+    pub size: i64,
+    pub info: MediaInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MediaItem {
+    #[ts(type = "number")]
+    pub id: i64,
+    #[ts(type = "number")]
+    pub library_id: i64,
+    pub kind: MediaKind,
+    pub title: String,
+    pub year: Option<i32>,
+    pub show_title: Option<String>,
+    pub season: Option<u32>,
+    pub episode: Option<u32>,
+    pub file_name: String,
+    #[ts(type = "number")]
+    pub size: i64,
+    pub info: Option<MediaInfo>,
+    pub has_thumbnail: bool,
+    pub optimized: Option<OptimizedVersion>,
+    pub progress: Option<Progress>,
+    #[ts(type = "number")]
+    pub added_at: i64,
+}
+
+/// What the client's player can decode natively. The UI fills this in with
+/// `MediaSource.isTypeSupported` / `canPlayType`, so the server never has to
+/// guess based on a user agent. This matters for the Tauri client: stock CEF
+/// builds ship without H.264/AAC, while Chrome does have them.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, Default)]
+#[ts(export)]
+pub struct ClientCaps {
+    /// e.g. `["mp4", "webm"]`
+    pub containers: Vec<String>,
+    /// e.g. `["h264", "hevc", "av1", "vp9"]`
+    pub video_codecs: Vec<String>,
+    /// e.g. `["aac", "mp3", "opus", "flac", "ac3"]`
+    pub audio_codecs: Vec<String>,
+    /// Whether 10-bit video decodes (HDR content, HEVC Main10, AV1 10-bit).
+    pub ten_bit: bool,
+    /// Optional cap on output height (e.g. 1080 on a weak machine).
+    pub max_height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlaybackRequest {
+    pub caps: ClientCaps,
+    pub audio_track: Option<u32>,
+    /// Force a server-side transcode even if direct play is possible.
+    #[serde(default)]
+    pub force_transcode: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PlaybackMode {
+    /// Original (or optimized) file served as-is with HTTP range requests.
+    Direct,
+    /// Streams copied into a container the client can play (e.g. MKV → fMP4).
+    Remux,
+    /// Video copied, audio re-encoded.
+    AudioTranscode,
+    /// Video (and probably audio) re-encoded.
+    Transcode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SubtitleRef {
+    pub index: u32,
+    pub label: String,
+    pub language: Option<String>,
+    /// Path of the WebVTT endpoint (relative to the server base URL). Append
+    /// `?start=<secs>` when playing a stream that was started at an offset.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlaybackDecision {
+    pub mode: PlaybackMode,
+    /// Path (relative to the server base URL). For non-direct modes append
+    /// `&start=<secs>` to seek: the server restarts the stream at that offset.
+    pub url: String,
+    pub mime: String,
+    pub container: String,
+    pub video_codec: String,
+    pub audio_codec: String,
+    /// `true` when the player can seek itself (direct play); `false` when
+    /// seeking means requesting the stream again with a new `start`.
+    pub native_seek: bool,
+    pub duration_secs: Option<f64>,
+    /// Human readable explanation, shown in the player's info overlay.
+    pub reason: String,
+    pub subtitles: Vec<SubtitleRef>,
+    pub audio_track: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProgressUpdate {
+    pub position_secs: f64,
+    pub duration_secs: Option<f64>,
+    pub watched: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum OptimizeProfile {
+    /// H.264 + AAC in MP4. Plays in Chrome, Edge, Safari and Firefox, but not
+    /// in stock CEF builds (no proprietary codecs).
+    H264Aac,
+    /// AV1 + Opus in WebM. Plays in every Chromium (including stock CEF) and
+    /// Firefox. Slow to encode without AV1 hardware.
+    Av1Opus,
+}
+
+impl OptimizeProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::H264Aac => "h264_aac",
+            Self::Av1Opus => "av1_opus",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "h264_aac" => Some(Self::H264Aac),
+            "av1_opus" => Some(Self::Av1Opus),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum JobKind {
+    Scan,
+    Optimize,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum JobStatus {
+    Queued,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Job {
+    #[ts(type = "number")]
+    pub id: i64,
+    pub kind: JobKind,
+    pub status: JobStatus,
+    pub title: String,
+    #[ts(type = "number | null")]
+    pub item_id: Option<i64>,
+    #[ts(type = "number | null")]
+    pub library_id: Option<i64>,
+    /// 0.0 – 1.0
+    pub progress: f32,
+    pub message: Option<String>,
+    #[ts(type = "number")]
+    pub created_at: i64,
+    #[ts(type = "number")]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, Default)]
+#[ts(export)]
+pub struct OptimizeRequest {
+    pub profile: Option<OptimizeProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct HwAccelInfo {
+    /// Hardware backend in use: `videotoolbox`, `nvenc`, `qsv`, `vaapi` or `none`.
+    pub selected: String,
+    /// Encoders ffmpeg reported *and* that passed a test encode.
+    pub working_encoders: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ServerStatus {
+    pub info: ServerInfo,
+    pub ffmpeg_version: Option<String>,
+    pub hw: HwAccelInfo,
+    pub default_optimize_profile: OptimizeProfile,
+    pub data_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct HomeResponse {
+    pub continue_watching: Vec<MediaItem>,
+    pub recently_added: Vec<MediaItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FsEntry {
+    pub name: String,
+    pub path: String,
+}
+
+/// Folder browser used when adding a library (folders on the *server*).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FsListing {
+    pub path: String,
+    pub parent: Option<String>,
+    pub dirs: Vec<FsEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS, Default)]
+#[ts(export)]
+pub struct SettingsUpdate {
+    pub name: Option<String>,
+    pub default_optimize_profile: Option<OptimizeProfile>,
+}
+
+/// Server-sent events on `/api/events`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ServerEvent {
+    Job {
+        job: Job,
+    },
+    LibraryChanged {
+        #[ts(type = "number")]
+        library_id: i64,
+    },
+}

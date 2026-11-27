@@ -1,0 +1,408 @@
+//! Decide how a given client should play a given file: direct play, remux,
+//! audio-only transcode or full transcode. Pure logic, no I/O.
+
+use api_types::{ClientCaps, MediaInfo, PlaybackMode};
+
+use crate::hw::Encoders;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamAction {
+    Copy,
+    Encode { codec: String, encoder: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub mode: PlaybackMode,
+    /// Output container (`mp4`/`webm`), or the source container for direct play.
+    pub container: String,
+    pub video: StreamAction,
+    /// `None` when the file has no audio.
+    pub audio: Option<StreamAction>,
+    pub video_codec: String,
+    pub audio_codec: String,
+    pub audio_track: u32,
+    /// Downscale to this height (keeps aspect ratio).
+    pub scale_height: Option<u32>,
+    pub reason: String,
+}
+
+impl Plan {
+    pub fn mime(&self) -> String {
+        match self.container.as_str() {
+            "webm" => "video/webm".into(),
+            "mp4" | "mov" => "video/mp4".into(),
+            "mkv" => "video/x-matroska".into(),
+            other => format!("video/{other}"),
+        }
+    }
+}
+
+const MP4_VIDEO: &[&str] = &["h264", "hevc", "av1"];
+const MP4_AUDIO: &[&str] = &["aac", "mp3", "opus", "flac", "ac3", "eac3"];
+const WEBM_VIDEO: &[&str] = &["vp8", "vp9", "av1"];
+const WEBM_AUDIO: &[&str] = &["opus", "vorbis"];
+
+/// Can `video` (and `audio`, if any) be carried in `container` for a browser?
+fn fits(container: &str, video: &str, audio: Option<&str>) -> bool {
+    let v = match container {
+        "mp4" | "mov" => MP4_VIDEO,
+        "webm" => WEBM_VIDEO,
+        _ => return false,
+    };
+    v.contains(&video) && audio.is_none_or(|a| audio_list(container).contains(&a))
+}
+
+fn audio_list(container: &str) -> &'static [&'static str] {
+    match container {
+        "webm" => WEBM_AUDIO,
+        _ => MP4_AUDIO,
+    }
+}
+
+fn has(list: &[String], item: &str) -> bool {
+    list.iter().any(|x| x.eq_ignore_ascii_case(item))
+}
+
+/// The audio track a browser picks by itself: the default one, else the first.
+fn browser_default_track(info: &MediaInfo) -> u32 {
+    info.audio_tracks
+        .iter()
+        .find(|a| a.default)
+        .map_or(0, |a| a.index)
+}
+
+pub fn decide(
+    info: &MediaInfo,
+    caps: &ClientCaps,
+    audio_track: Option<u32>,
+    force_transcode: bool,
+    enc: &Encoders,
+) -> Plan {
+    let audio_track = audio_track
+        .filter(|t| (*t as usize) < info.audio_tracks.len())
+        .unwrap_or_else(|| browser_default_track(info));
+    let src_audio = info.audio_tracks.get(audio_track as usize);
+    let src_a = src_audio.map(|a| a.codec.as_str());
+    let video = info.video.clone().unwrap_or_default();
+    let src_v = video.codec.as_str();
+
+    let too_tall = caps.max_height.is_some_and(|h| video.height > h);
+    let deep = video.bit_depth.unwrap_or(8) > 8;
+    let video_ok =
+        has(&caps.video_codecs, src_v) && !(deep && !caps.ten_bit) && !too_tall && !force_transcode;
+    let audio_ok = src_a.is_none_or(|a| has(&caps.audio_codecs, a));
+
+    // 1. Direct play: container, codecs and the track the browser will pick all line up.
+    if video_ok
+        && audio_ok
+        && has(&caps.containers, &info.container)
+        && fits(&info.container, src_v, src_a)
+        && audio_track == browser_default_track(info)
+    {
+        return Plan {
+            mode: PlaybackMode::Direct,
+            container: info.container.clone(),
+            video: StreamAction::Copy,
+            audio: src_a.map(|_| StreamAction::Copy),
+            video_codec: src_v.into(),
+            audio_codec: src_a.unwrap_or_default().into(),
+            audio_track,
+            scale_height: None,
+            reason: format!(
+                "{} with {src_v}/{} plays natively",
+                info.container,
+                src_a.unwrap_or("no audio")
+            ),
+        };
+    }
+
+    // Pick an audio action for a container.
+    let audio_for = |container: &str| -> Option<Option<(StreamAction, String)>> {
+        let Some(a) = src_a else { return Some(None) };
+        if audio_ok && audio_list(container).contains(&a) {
+            return Some(Some((StreamAction::Copy, a.to_string())));
+        }
+        let target = match container {
+            "webm" => ["opus"].as_slice(),
+            _ => ["aac", "opus"].as_slice(),
+        }
+        .iter()
+        .find(|c| has(&caps.audio_codecs, c))?;
+        let encoder = if *target == "aac" { "aac" } else { "libopus" };
+        Some(Some((
+            StreamAction::Encode {
+                codec: target.to_string(),
+                encoder: encoder.into(),
+            },
+            target.to_string(),
+        )))
+    };
+
+    let containers: Vec<&str> = ["mp4", "webm"]
+        .into_iter()
+        .filter(|c| has(&caps.containers, c))
+        .collect();
+
+    // 2. Remux / audio transcode: video is fine, only the wrapper or audio isn't.
+    if video_ok {
+        for c in &containers {
+            if !fits(c, src_v, None) {
+                continue;
+            }
+            if let Some(audio) = audio_for(c) {
+                let copy_audio = audio.as_ref().is_none_or(|(a, _)| *a == StreamAction::Copy);
+                return Plan {
+                    mode: if copy_audio {
+                        PlaybackMode::Remux
+                    } else {
+                        PlaybackMode::AudioTranscode
+                    },
+                    container: c.to_string(),
+                    video: StreamAction::Copy,
+                    audio_codec: audio.as_ref().map(|(_, c)| c.clone()).unwrap_or_default(),
+                    audio: audio.map(|(a, _)| a),
+                    video_codec: src_v.into(),
+                    audio_track,
+                    scale_height: None,
+                    reason: if copy_audio {
+                        format!("{} container not playable; remuxing to {c}", info.container)
+                    } else {
+                        format!(
+                            "{} audio not playable; converting audio",
+                            src_a.unwrap_or("?")
+                        )
+                    },
+                };
+            }
+        }
+    }
+
+    // 3. Full transcode. Prefer H.264 (cheap, universal), then AV1 if there is
+    //    hardware for it, then VP9, then software AV1.
+    let mut targets: Vec<(&str, &str)> = Vec::new();
+    for (codec, container, hw_only) in [
+        ("h264", "mp4", false),
+        ("av1", "webm", true),
+        ("av1", "mp4", true),
+        ("vp9", "webm", false),
+        ("av1", "webm", false),
+    ] {
+        if has(&caps.video_codecs, codec)
+            && containers.contains(&container)
+            && enc.video_encoder(codec).is_some()
+            && (!hw_only || enc.has_hw(codec))
+        {
+            targets.push((codec, container));
+        }
+    }
+    let why = if force_transcode {
+        "transcode requested".to_string()
+    } else if too_tall {
+        format!("downscaling {}p for this client", video.height)
+    } else if deep && !caps.ten_bit {
+        "10-bit video not supported by this client".to_string()
+    } else {
+        format!("{src_v} video not supported by this client")
+    };
+
+    for (codec, container) in targets {
+        if let Some(audio) = audio_for(container) {
+            let encoder = enc.video_encoder(codec).unwrap_or_default().to_string();
+            return Plan {
+                mode: PlaybackMode::Transcode,
+                container: container.into(),
+                video: StreamAction::Encode {
+                    codec: codec.into(),
+                    encoder: encoder.clone(),
+                },
+                audio_codec: audio.as_ref().map(|(_, c)| c.clone()).unwrap_or_default(),
+                audio: audio.map(|(a, _)| a),
+                video_codec: codec.into(),
+                audio_track,
+                scale_height: caps.max_height.filter(|_| too_tall),
+                reason: format!("{why}; encoding {codec} with {encoder}"),
+            };
+        }
+    }
+
+    // 4. Nothing matched what the client reported (or ffmpeg lacks encoders).
+    //    Fall back to the most widely playable output and let the client try.
+    Plan {
+        mode: PlaybackMode::Transcode,
+        container: "mp4".into(),
+        video: StreamAction::Encode {
+            codec: "h264".into(),
+            encoder: enc.video_encoder("h264").unwrap_or("libx264").into(),
+        },
+        audio: src_a.map(|_| StreamAction::Encode {
+            codec: "aac".into(),
+            encoder: "aac".into(),
+        }),
+        video_codec: "h264".into(),
+        audio_codec: if src_a.is_some() {
+            "aac".into()
+        } else {
+            String::new()
+        },
+        audio_track,
+        scale_height: caps.max_height.filter(|_| too_tall),
+        reason: format!("{why}; no matching output for this client, trying H.264/AAC"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use api_types::{AudioTrack, VideoInfo};
+
+    fn info(container: &str, v: &str, a: &str) -> MediaInfo {
+        MediaInfo {
+            container: container.into(),
+            duration_secs: Some(100.0),
+            video: Some(VideoInfo {
+                codec: v.into(),
+                width: 1920,
+                height: 1080,
+                bit_depth: Some(8),
+                ..Default::default()
+            }),
+            audio_tracks: vec![AudioTrack {
+                index: 0,
+                codec: a.into(),
+                channels: 6,
+                language: None,
+                title: None,
+                default: true,
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn chrome() -> ClientCaps {
+        ClientCaps {
+            containers: vec!["mp4".into(), "webm".into()],
+            video_codecs: vec!["h264".into(), "hevc".into(), "av1".into(), "vp9".into()],
+            audio_codecs: vec!["aac".into(), "mp3".into(), "opus".into(), "flac".into()],
+            ten_bit: true,
+            max_height: None,
+        }
+    }
+
+    /// Stock CEF: no H.264, HEVC or AAC.
+    fn stock_cef() -> ClientCaps {
+        ClientCaps {
+            containers: vec!["mp4".into(), "webm".into()],
+            video_codecs: vec!["av1".into(), "vp9".into(), "vp8".into()],
+            audio_codecs: vec!["opus".into(), "vorbis".into(), "flac".into(), "mp3".into()],
+            ten_bit: true,
+            max_height: None,
+        }
+    }
+
+    fn encoders() -> Encoders {
+        Encoders {
+            backend: "none".into(),
+            working: ["libx264", "libvpx-vp9", "libsvtav1", "aac", "libopus"]
+                .map(String::from)
+                .into(),
+        }
+    }
+
+    #[test]
+    fn mp4_h264_aac_direct_plays_in_chrome() {
+        let p = decide(
+            &info("mp4", "h264", "aac"),
+            &chrome(),
+            None,
+            false,
+            &encoders(),
+        );
+        assert_eq!(p.mode, PlaybackMode::Direct);
+    }
+
+    #[test]
+    fn mkv_h264_aac_is_remuxed() {
+        let p = decide(
+            &info("mkv", "h264", "aac"),
+            &chrome(),
+            None,
+            false,
+            &encoders(),
+        );
+        assert_eq!((p.mode, p.container.as_str()), (PlaybackMode::Remux, "mp4"));
+    }
+
+    #[test]
+    fn dts_audio_is_converted_video_copied() {
+        let p = decide(
+            &info("mkv", "hevc", "dts"),
+            &chrome(),
+            None,
+            false,
+            &encoders(),
+        );
+        assert_eq!(p.mode, PlaybackMode::AudioTranscode);
+        assert_eq!(p.video, StreamAction::Copy);
+        assert_eq!(p.audio_codec, "aac");
+    }
+
+    #[test]
+    fn stock_cef_gets_vp9_opus_webm_for_h264() {
+        let p = decide(
+            &info("mkv", "h264", "aac"),
+            &stock_cef(),
+            None,
+            false,
+            &encoders(),
+        );
+        assert_eq!(p.mode, PlaybackMode::Transcode);
+        assert_eq!(
+            (
+                p.container.as_str(),
+                p.video_codec.as_str(),
+                p.audio_codec.as_str()
+            ),
+            ("webm", "vp9", "opus")
+        );
+    }
+
+    #[test]
+    fn stock_cef_direct_plays_av1_opus_webm() {
+        let p = decide(
+            &info("webm", "av1", "opus"),
+            &stock_cef(),
+            None,
+            false,
+            &encoders(),
+        );
+        assert_eq!(p.mode, PlaybackMode::Direct);
+    }
+
+    #[test]
+    fn non_default_audio_track_forces_remux() {
+        let mut i = info("mp4", "h264", "aac");
+        i.audio_tracks.push(AudioTrack {
+            index: 1,
+            codec: "aac".into(),
+            channels: 2,
+            language: None,
+            title: None,
+            default: false,
+        });
+        let p = decide(&i, &chrome(), Some(1), false, &encoders());
+        assert_eq!((p.mode, p.audio_track), (PlaybackMode::Remux, 1));
+    }
+
+    #[test]
+    fn max_height_forces_scaled_transcode() {
+        let mut c = chrome();
+        c.max_height = Some(720);
+        let p = decide(&info("mp4", "h264", "aac"), &c, None, false, &encoders());
+        assert_eq!(
+            (p.mode, p.scale_height),
+            (PlaybackMode::Transcode, Some(720))
+        );
+        assert_eq!(p.audio, Some(StreamAction::Copy));
+    }
+}
