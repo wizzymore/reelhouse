@@ -44,7 +44,7 @@ pub fn remove_instance(data_dir: &Path) {
 fn local_http(port: u16, method: &str, path: &str) -> Result<(u16, String)> {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(700))?;
-    s.set_read_timeout(Some(Duration::from_secs(3)))?;
+    s.set_read_timeout(Some(Duration::from_secs(30)))?;
     write!(
         s,
         "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -122,6 +122,42 @@ pub fn spawn_background(opts: &ServerOptions) -> Result<(u16, ServerInfo)> {
         "the background server did not start within 30 s; see {}",
         log_path(&opts.data_dir()).display()
     )
+}
+
+/// Ask the running server to check for an update now.
+pub fn update_check(port: u16) -> Result<api_types::UpdateStatus> {
+    let (status, body) = local_http(port, "POST", "/api/update/check")?;
+    if status != 200 {
+        bail!("update check failed ({status}): {body}");
+    }
+    Ok(serde_json::from_str(&body)?)
+}
+
+/// Ask the running server to install the update and wait until the new
+/// version (`version`) answers.
+pub fn update_install(port: u16, version: &str) -> Result<()> {
+    let (status, body) = local_http(port, "POST", "/api/update/install")?;
+    if status != 202 {
+        bail!("the server refused to update ({status}): {body}");
+    }
+    // Downloading can take a while on a slow connection.
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(500));
+        if let Ok((200, body)) = local_http(port, "GET", "/api/info")
+            && serde_json::from_str::<ServerInfo>(&body).is_ok_and(|i| i.version == version)
+        {
+            return Ok(());
+        }
+        if let Ok((200, body)) = local_http(port, "GET", "/api/update")
+            && let Ok(s) = serde_json::from_str::<api_types::UpdateStatus>(&body)
+            && !s.installing
+            && let Some(e) = s.error
+        {
+            bail!("update failed: {e}");
+        }
+    }
+    bail!("the updated server did not come back within 10 minutes; see the log")
 }
 
 /// Ask the running server to quit and wait for it to go away.

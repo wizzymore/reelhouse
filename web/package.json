@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "@tauri-apps/api": "3.0.0-alpha.3",
+    "@tauri-apps/plugin-process": "3.0.0-alpha.3",
+    "@tauri-apps/plugin-updater": "3.0.0-alpha.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "tailwind-merge": "^3.7.1"

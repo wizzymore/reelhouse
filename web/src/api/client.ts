@@ -11,6 +11,7 @@ import type { PlaybackRequest } from "./gen/PlaybackRequest";
 import type { ProgressUpdate } from "./gen/ProgressUpdate";
 import type { SeekPoint } from "./gen/SeekPoint";
 import type { TrackPrefs } from "./gen/TrackPrefs";
+import type { UpdateStatus } from "./gen/UpdateStatus";
 import type { ServerEvent } from "./gen/ServerEvent";
 import type { ServerStatus } from "./gen/ServerStatus";
 import type { SettingsUpdate } from "./gen/SettingsUpdate";
@@ -58,6 +59,9 @@ export const api = {
   optimize: (id: number, profile?: OptimizeProfile) =>
     req<Job>("POST", `/api/items/${id}/optimize`, { profile: profile ?? null }),
   deleteOptimized: (id: number) => req<void>("DELETE", `/api/items/${id}/optimized`),
+  updateStatus: () => req<UpdateStatus>("GET", "/api/update"),
+  updateCheck: () => req<UpdateStatus>("POST", "/api/update/check"),
+  updateInstall: () => req<void>("POST", "/api/update/install"),
   jobs: () => req<Job[]>("GET", "/api/jobs"),
   cancelJob: (id: number) => req<void>("POST", `/api/jobs/${id}/cancel`),
 };

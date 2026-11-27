@@ -4,6 +4,7 @@
   import type { ServerStatus } from "../api/gen/ServerStatus";
   import { detectCaps, setMaxHeight } from "../caps";
   import FolderPicker from "../components/FolderPicker.svelte";
+  import UpdatesCard from "../components/UpdatesCard.svelte";
   import { Badge, Button, Card, DescriptionList, Input, Select } from "../lib/ui";
   import { forgetServer, isDesktop, savedServer } from "../platform";
   import { go } from "../router.svelte";
@@ -154,6 +155,8 @@
       </dd>
     </DescriptionList>
   </Card>
+
+  <UpdatesCard />
 
   <Card section class="grid gap-3">
     <h2 class="m-0">Tasks</h2>

@@ -89,6 +89,21 @@ to its own binary. It is ad-hoc signed, so on other Macs the first open needs ri
 `SIGN_IDENTITY="Developer ID Application: …"` to sign it properly (then notarize the .dmg). The CLI commands
 above work on the bundled binary too: `"/Applications/Reelhouse Server.app/Contents/MacOS/reelhouse-server" status`.
 
+### Updates
+
+Both the server and the desktop app update themselves from **releases.eptic.ro** (eptic-web's Worker, which
+serves the latest _published_ GitHub release of this repo). Nothing installs without asking:
+
+- **Server**: checks once a day. When there's a newer release, the tray shows **Install Update vX…**, the web UI's
+  Settings shows it, and `reelhouse-server update` installs it (`--check` only checks). It downloads the package
+  for its platform and install type (the `.app`, or the folder with the binary), verifies its SHA-256, swaps it in
+  and restarts. Installing is only accepted from the server machine. Development builds (run from a cargo
+  `target/` folder) never update; `REELHOUSE_DISABLE_UPDATES=1` turns it off, `REELHOUSE_UPDATE_URL` points it
+  elsewhere.
+- **Desktop app**: Tauri's updater with signed packages. Settings shows **Install & restart** when there's a
+  newer version. The public key is in `client/src-tauri/tauri.conf.json`; CI signs with the
+  `TAURI_SIGNING_PRIVATE_KEY` secret.
+
 ### Release packages (GitHub Actions)
 
 `.github/workflows/package.yml` builds installable packages for **macOS and Windows** (Linux later). Run it from

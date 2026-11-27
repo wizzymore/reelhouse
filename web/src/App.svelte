@@ -4,6 +4,7 @@
   import { Button } from "./lib/ui";
   import { router, go } from "./router.svelte";
   import { startLive } from "./store.svelte";
+  import { checkAppUpdate, refreshServerUpdate } from "./updates.svelte";
   import Nav from "./components/Nav.svelte";
   import Connect from "./routes/Connect.svelte";
   import Home from "./routes/Home.svelte";
@@ -23,7 +24,14 @@
     phase = "loading";
     try {
       phase = await connect();
-      if (phase === "ready") await startLive();
+      if (phase === "ready") {
+        await startLive();
+        // Look for updates once things have settled.
+        setTimeout(() => {
+          void checkAppUpdate();
+          void refreshServerUpdate();
+        }, 3000);
+      }
     } catch (e) {
       error = String(e);
       phase = "error";

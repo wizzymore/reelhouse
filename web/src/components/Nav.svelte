@@ -3,6 +3,7 @@
   import { live, activeJobs } from "../store.svelte";
   import { isDesktop, savedServer } from "../platform";
   import { Input } from "../lib/ui";
+  import { anyUpdate } from "../updates.svelte";
 
   let q = $state(router.route.name === "search" ? router.route.q : "");
   const running = $derived(activeJobs());
@@ -42,7 +43,10 @@
       <span class="size-2 animate-pulse rounded-full bg-accent"></span>{running.length} task{running.length > 1 ? "s" : ""}
     </a>
   {/if}
-  <a class={[link, router.route.name === "settings" && active]} href={href({ name: "settings" })}>Settings</a>
+  <a class={[link, router.route.name === "settings" && active]} href={href({ name: "settings" })}>
+    Settings
+    {#if anyUpdate()}<span class="ml-1 inline-block size-2 rounded-full bg-accent" title="Update available"></span>{/if}
+  </a>
   {#if server}
     <a class={[link, "text-sm"]} href={href({ name: "connect" })} title="Switch server">{server.name}</a>
   {/if}

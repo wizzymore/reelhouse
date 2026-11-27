@@ -26,6 +26,8 @@ serde_json = "1"
 # (Windows), WebKitGTK (Linux). All of them decode H.264, HEVC and AAC: the
 # first two with the OS's decoders, WebKitGTK through GStreamer plugins.
 tauri-runtime-wry = "3.0.0-alpha.6"
+tauri-plugin-updater = "3.0.0-alpha.3"
+tauri-plugin-process = "3.0.0-alpha.3"
 
 [features]
 # Enable DevTools in release builds.

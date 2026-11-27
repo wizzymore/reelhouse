@@ -419,6 +419,38 @@ pub struct SettingsUpdate {
     pub default_optimize_profile: Option<OptimizeProfile>,
 }
 
+/// A server release newer than the running one, from the update manifest at
+/// releases.eptic.ro (`/reelhouse/server/update/<platform>/<kind>/<version>`).
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+pub struct ServerUpdate {
+    pub version: String,
+    pub notes: Option<String>,
+    pub pub_date: Option<String>,
+    /// Package to download (redirects to the actual file).
+    pub url: String,
+    /// Hex SHA-256 of the package; checked before installing.
+    pub sha256: String,
+    #[ts(type = "number | null")]
+    pub size: Option<u64>,
+}
+
+/// `GET /api/update`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UpdateStatus {
+    /// False for development builds and platforms without packages.
+    pub enabled: bool,
+    pub current_version: String,
+    pub available: Option<ServerUpdate>,
+    /// Unix seconds of the last successful check.
+    #[ts(type = "number | null")]
+    pub last_checked: Option<i64>,
+    /// Set while downloading/installing.
+    pub installing: bool,
+    pub error: Option<String>,
+}
+
 /// Server-sent events on `/api/events`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]

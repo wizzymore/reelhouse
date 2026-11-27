@@ -39,5 +39,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENGMjYyNkNGQkM2MjVDRTQKUldUa1hHSzh6eVltejFPUUlrQXRSRUpsV2FlTnVmdFpQQXQzeTdDckdvM2VvaDdsby9sN1RtU2IK",
+      "endpoints": [
+        "https://releases.eptic.ro/reelhouse/app/update/{{target}}/{{arch}}/{{bundle_type}}/{{current_version}}"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

@@ -18,6 +18,10 @@ async fn discover_servers(timeout_ms: Option<u64>) -> Result<Vec<DiscoveredServe
 pub fn run() {
     tauri::Builder::default()
         .runtime(tauri_runtime_wry::Wry::default())
+        // Self-update from releases.eptic.ro (see `plugins.updater` in
+        // tauri.conf.json); the UI asks before installing.
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![discover_servers])
         .setup(|app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use api_types::{
     FsEntry, FsListing, HomeResponse, Job, Library, MediaItem, NewLibrary, OptimizeRequest,
-    ProgressUpdate, ServerInfo, ServerStatus, SettingsUpdate, TrackPrefs,
+    ProgressUpdate, ServerInfo, ServerStatus, SettingsUpdate, TrackPrefs, UpdateStatus,
 };
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::StatusCode;
@@ -78,6 +78,9 @@ pub fn router() -> Router<AppState> {
         .route("/items/{id}/optimize", post(optimize_item))
         .route("/items/{id}/optimized", delete(delete_optimized))
         .route("/admin/shutdown", post(admin_shutdown))
+        .route("/update", get(update_status))
+        .route("/update/check", post(update_check))
+        .route("/update/install", post(update_install))
         .route("/jobs", get(list_jobs))
         .route("/jobs/{id}/cancel", post(cancel_job))
 }
@@ -96,6 +99,49 @@ async fn admin_shutdown(
     }
     tracing::info!("shutdown requested from the command line");
     s.shutdown.cancel();
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn update_status() -> Json<UpdateStatus> {
+    Json(crate::update::status())
+}
+
+async fn update_check() -> ApiResult<Json<UpdateStatus>> {
+    if !crate::update::enabled() {
+        return Err(ApiError::bad_request(
+            "self-update is disabled for this build",
+        ));
+    }
+    // Errors are recorded in the status.
+    let _ = crate::update::check().await;
+    Ok(Json(crate::update::status()))
+}
+
+/// Install the available update and restart. Only from the server machine:
+/// the person sitting there decides when the server restarts.
+async fn update_install(
+    State(s): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> ApiResult<StatusCode> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "updates can only be installed from the server machine (tray menu or `reelhouse-server update`)".into(),
+        ));
+    }
+    if !crate::update::enabled() {
+        return Err(ApiError::bad_request(
+            "self-update is disabled for this build",
+        ));
+    }
+    let s2 = s.clone();
+    tokio::spawn(async move {
+        match crate::update::install(&s2.data_dir).await {
+            // Stop; the background process starts the new version.
+            Ok(_) => s2.shutdown.cancel(),
+            Err(e) => tracing::warn!("update failed: {e:#}"),
+        }
+    });
     Ok(StatusCode::ACCEPTED)
 }
 

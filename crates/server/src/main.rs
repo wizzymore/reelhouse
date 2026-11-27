@@ -14,10 +14,8 @@ mod server;
 mod state;
 mod stream;
 mod tray;
+mod update;
 mod watch;
-
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -67,6 +65,13 @@ enum Command {
     Autostart {
         #[arg(value_enum)]
         state: Option<OnOff>,
+    },
+    /// Check for a newer release and install it (restarting the background
+    /// server if it runs).
+    Update {
+        /// Only check; don't install.
+        #[arg(long)]
+        check: bool,
     },
     /// The background process itself (started by `start` and at login).
     #[command(hide = true)]
@@ -167,7 +172,14 @@ fn main() -> Result<()> {
                     "Reelhouse is already running in the background on port {port}; stop it with `reelhouse-server stop`"
                 );
             }
-            runtime()?.block_on(server::serve(opts, CancellationToken::new(), |_| {}))
+            update::cleanup_after_update();
+            runtime()?.block_on(server::serve(opts, CancellationToken::new(), |_| {}))?;
+            if update::take_restart_exe().is_some() {
+                println!(
+                    "Reelhouse was updated. Run `reelhouse-server run` again to start the new version."
+                );
+            }
+            Ok(())
         }
         Command::Stop => match instance::running(&opts) {
             Some((port, _)) => {
@@ -208,8 +220,54 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
+        Command::Update { check } => update_command(&opts, check),
         Command::Daemon => daemon(opts),
     }
+}
+
+/// `reelhouse-server update [--check]`: through the running background
+/// server if there is one (it restarts itself), else directly.
+fn update_command(opts: &ServerOptions, check_only: bool) -> Result<()> {
+    if !update::enabled() {
+        anyhow::bail!(
+            "self-update is disabled for this build (development build, or no packages for this platform)"
+        );
+    }
+    if let Some((port, _)) = instance::running(opts) {
+        let status = instance::update_check(port)?;
+        let Some(u) = status.available else {
+            println!("Reelhouse {} is up to date.", status.current_version);
+            return Ok(());
+        };
+        println!(
+            "Update available: {} → {}",
+            status.current_version, u.version
+        );
+        if check_only {
+            return Ok(());
+        }
+        print!("Installing and restarting… ");
+        instance::update_install(port, &u.version)?;
+        println!("done. Reelhouse {} is running.", u.version);
+        return Ok(());
+    }
+    let rt = runtime()?;
+    let Some(u) = rt.block_on(update::check())? else {
+        println!("Reelhouse {} is up to date.", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    };
+    println!(
+        "Update available: {} → {}",
+        env!("CARGO_PKG_VERSION"),
+        u.version
+    );
+    if check_only {
+        return Ok(());
+    }
+    rt.block_on(update::install(&opts.data_dir()))?;
+    update::take_restart_exe();
+    println!("Installed Reelhouse {}.", u.version);
+    Ok(())
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -310,12 +368,25 @@ fn daemon(opts: ServerOptions) -> Result<()> {
         return Ok(());
     }
 
+    update::cleanup_after_update();
+
+    // A background server must not be throttled by App Nap (it would stall
+    // streams, scans and the tray). Held for the life of the process.
+    #[cfg(target_os = "macos")]
+    let _no_app_nap = {
+        use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+        NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &NSString::from_str("Reelhouse media server"),
+        )
+    };
+
     let shutdown = CancellationToken::new();
-    let running = Arc::new(AtomicBool::new(true));
+    let (stopped_tx, stopped_rx) = std::sync::mpsc::channel();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
 
     let server = {
-        let (opts, shutdown, running) = (opts.clone(), shutdown.clone(), running.clone());
+        let (opts, shutdown) = (opts.clone(), shutdown.clone());
         std::thread::spawn(move || {
             let result = runtime().and_then(|rt| {
                 rt.block_on(server::serve(opts, shutdown, |info| {
@@ -325,7 +396,7 @@ fn daemon(opts: ServerOptions) -> Result<()> {
             if let Err(e) = &result {
                 tracing::error!("server stopped with an error: {e:#}");
             }
-            running.store(false, Ordering::Relaxed);
+            let _ = stopped_tx.send(());
             result
         })
     };
@@ -343,7 +414,7 @@ fn daemon(opts: ServerOptions) -> Result<()> {
         port: info.port,
         server_args: opts.to_args(),
     };
-    if let Err(e) = tray::run(cfg, shutdown.clone(), running.clone()) {
+    if let Err(e) = tray::run(cfg, shutdown.clone(), stopped_rx) {
         // E.g. a Linux machine without a desktop session: keep serving.
         tracing::warn!("no tray icon ({e:#}); running without one");
     }
@@ -352,5 +423,11 @@ fn daemon(opts: ServerOptions) -> Result<()> {
         .join()
         .unwrap_or_else(|_| anyhow::bail!("server thread panicked"));
     instance::remove_instance(&data_dir);
+    // An update was installed: start the new version in our place.
+    if let Some(exe) = update::take_restart_exe() {
+        tracing::info!("starting the updated server");
+        update::spawn_detached(&exe, &opts.to_args())?;
+        return Ok(());
+    }
     result
 }

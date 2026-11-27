@@ -166,6 +166,7 @@ pub async fn serve(
 
     jobs::start(state.clone());
     hls::HlsSessions::start_reaper(state.clone());
+    crate::update::start_checker(shutdown.clone());
     state.watcher.start(state.clone());
     for lib in state.db.libraries()? {
         state.watcher.watch(lib.id, Path::new(&lib.path));
