@@ -40,16 +40,19 @@ export const api = {
   updateSettings: (u: SettingsUpdate) => req<ServerStatus>("PUT", "/api/settings", u),
   home: () => req<HomeResponse>("GET", "/api/home"),
   search: (q: string) => req<MediaItem[]>("GET", `/api/search?q=${encodeURIComponent(q)}`),
-  fs: (path?: string) => req<FsListing>("GET", `/api/fs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+  fs: (path?: string) =>
+    req<FsListing>("GET", `/api/fs${path ? `?path=${encodeURIComponent(path)}` : ""}`),
   libraries: () => req<Library[]>("GET", "/api/libraries"),
   createLibrary: (l: NewLibrary) => req<Library>("POST", "/api/libraries", l),
   deleteLibrary: (id: number) => req<void>("DELETE", `/api/libraries/${id}`),
   scanLibrary: (id: number) => req<void>("POST", `/api/libraries/${id}/scan`),
   libraryItems: (id: number) => req<MediaItem[]>("GET", `/api/libraries/${id}/items`),
   item: (id: number) => req<MediaItem>("GET", `/api/items/${id}`),
-  playback: (id: number, r: PlaybackRequest) => req<PlaybackDecision>("POST", `/api/items/${id}/playback`, r),
+  playback: (id: number, r: PlaybackRequest) =>
+    req<PlaybackDecision>("POST", `/api/items/${id}/playback`, r),
   progress: (id: number, p: ProgressUpdate) => req<void>("PUT", `/api/items/${id}/progress`, p),
-  optimize: (id: number, profile?: OptimizeProfile) => req<Job>("POST", `/api/items/${id}/optimize`, { profile: profile ?? null }),
+  optimize: (id: number, profile?: OptimizeProfile) =>
+    req<Job>("POST", `/api/items/${id}/optimize`, { profile: profile ?? null }),
   deleteOptimized: (id: number) => req<void>("DELETE", `/api/items/${id}/optimized`),
   jobs: () => req<Job[]>("GET", "/api/jobs"),
   cancelJob: (id: number) => req<void>("POST", `/api/jobs/${id}/cancel`),

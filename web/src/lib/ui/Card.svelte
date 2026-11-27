@@ -1,22 +1,11 @@
-<script lang="ts" module>
-  import { cva, type VariantProps } from "class-variance-authority";
-
-  export const cardVariants = cva("rounded-[10px] border border-line bg-surface-2", {
-    variants: {
-      padding: { none: "", md: "p-4" },
-    },
-    defaultVariants: { padding: "md" },
-  });
-
-  export type CardVariants = VariantProps<typeof cardVariants>;
-</script>
-
 <script lang="ts">
   import type { Snippet } from "svelte";
   import type { HTMLAttributes } from "svelte/elements";
   import { cn, type ClassValue } from "../cn";
+  import { cardVariants, type CardVariants } from "./variants";
 
-  type Props = CardVariants & Omit<HTMLAttributes<HTMLElement>, "class"> & {
+  type Props = CardVariants &
+    Omit<HTMLAttributes<HTMLElement>, "class"> & {
       /** Render as a <section> instead of a <div>. */
       section?: boolean;
       class?: ClassValue;

@@ -1,12 +1,17 @@
 {
   "name": "reelhouse",
   "private": true,
-  "packageManager": "pnpm@12.23.0",
   "scripts": {
     "web:dev": "pnpm --filter reelhouse-web dev",
     "web:build": "pnpm --filter reelhouse-web build",
     "web:check": "pnpm --filter reelhouse-web check",
+    "check": "vp check && pnpm web:check",
+    "fix": "vp check --fix",
     "client:dev": "pnpm --filter reelhouse-client dev",
     "client:build": "pnpm --filter reelhouse-client build"
-  }
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
+  },
+  "packageManager": "pnpm@12.23.0"
 }

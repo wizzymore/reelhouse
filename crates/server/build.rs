@@ -22,6 +22,7 @@ fn main() {
         "web/index.html",
         "web/package.json",
         "web/vite.config.js",
+        "vite.config.ts",
         "pnpm-lock.yaml",
     ] {
         println!("cargo::rerun-if-changed={}", root.join(p).display());
@@ -49,7 +50,7 @@ fn main() {
         Command::new("pnpm")
             .args([
                 "exec",
-                "vite",
+                "vp",
                 "build",
                 "--emptyOutDir",
                 "--logLevel",
@@ -58,7 +59,7 @@ fn main() {
             ])
             .arg(&out)
             .current_dir(&web),
-        "vite build",
+        "vp build",
     );
 }
 

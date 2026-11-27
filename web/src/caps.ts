@@ -42,8 +42,18 @@ export function detectCaps(): ClientCaps {
   const video_codecs = Object.keys(VIDEO).filter((c) => VIDEO[c].some(supports));
   const audio_codecs = Object.keys(AUDIO).filter((c) => AUDIO[c].some(supports));
   const containers: string[] = [];
-  if (Object.values(VIDEO).flat().some((t) => t.startsWith("video/mp4") && supports(t))) containers.push("mp4");
-  if (Object.values(VIDEO).flat().some((t) => t.startsWith("video/webm") && supports(t))) containers.push("webm");
+  if (
+    Object.values(VIDEO)
+      .flat()
+      .some((t) => t.startsWith("video/mp4") && supports(t))
+  )
+    containers.push("mp4");
+  if (
+    Object.values(VIDEO)
+      .flat()
+      .some((t) => t.startsWith("video/webm") && supports(t))
+  )
+    containers.push("webm");
   const maxHeight = Number(localStorage.getItem("reelhouse.maxHeight") ?? "0");
   cached = {
     containers,

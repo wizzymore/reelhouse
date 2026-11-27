@@ -45,7 +45,9 @@ export async function discover(timeoutMs = 2500): Promise<DiscoveredServer[]> {
 /** GET /api/info on a candidate URL; resolves to null if unreachable. */
 export async function probe(url: string, timeoutMs = 1500): Promise<ServerInfo | null> {
   try {
-    const res = await fetch(`${url.replace(/\/$/, "")}/api/info`, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(`${url.replace(/\/$/, "")}/api/info`, {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
     return res.ok ? await res.json() : null;
   } catch {
     return null;

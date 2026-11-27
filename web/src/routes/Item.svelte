@@ -16,7 +16,7 @@
   let profile = $state<OptimizeProfile>("h264_aac");
 
   $effect(() => {
-    live.version;
+    void live.version;
     api.item(id).then(async (i) => {
       item = i;
       // Show how *this* client would play it.

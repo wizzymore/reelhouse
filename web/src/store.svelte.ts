@@ -30,9 +30,10 @@ export async function startLive() {
       else live.jobs = [e.job, ...live.jobs].slice(0, 50);
     } else if (e.type === "library_changed") {
       live.version++;
-      refreshLibraries();
+      void refreshLibraries();
     }
   });
 }
 
-export const activeJobs = () => live.jobs.filter((j) => j.status === "running" || j.status === "queued");
+export const activeJobs = () =>
+  live.jobs.filter((j) => j.status === "running" || j.status === "queued");

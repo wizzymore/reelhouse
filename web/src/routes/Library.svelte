@@ -17,7 +17,7 @@
   const lib = $derived(live.libraries.find((l) => l.id === id));
 
   $effect(() => {
-    live.version;
+    void live.version;
     api.libraryItems(id).then((i) => {
       items = i;
       loaded = true;

@@ -22,15 +22,15 @@ browser UI that is the same app.
 
 ## Layout
 
-| Path | What |
-|---|---|
-| `crates/api-types` | Types shared by server, client and UI (TypeScript generated with ts-rs) |
-| `crates/discovery` | mDNS announce/browse + UDP broadcast fallback |
-| `crates/media` | ffprobe parsing, playback decisions, ffmpeg command lines, encoder detection |
-| `crates/library` | SQLite storage, file-name parsing, folder scanning |
-| `crates/server` | The `reelhouse-server` binary |
-| `web/` | Svelte 5 UI, used by both the browser and the desktop app |
-| `client/` | Tauri 3 desktop app using the CEF (Chromium) runtime |
+| Path               | What                                                                         |
+| ------------------ | ---------------------------------------------------------------------------- |
+| `crates/api-types` | Types shared by server, client and UI (TypeScript generated with ts-rs)      |
+| `crates/discovery` | mDNS announce/browse + UDP broadcast fallback                                |
+| `crates/media`     | ffprobe parsing, playback decisions, ffmpeg command lines, encoder detection |
+| `crates/library`   | SQLite storage, file-name parsing, folder scanning                           |
+| `crates/server`    | The `reelhouse-server` binary                                                |
+| `web/`             | Svelte 5 UI, used by both the browser and the desktop app                    |
+| `client/`          | Tauri 3 desktop app using the CEF (Chromium) runtime                         |
 
 The UI is identical everywhere. `web/src/platform.ts` is the only place that knows whether it runs in a browser
 (talk to the origin that served the page) or the desktop app (discover and remember a server).
@@ -63,10 +63,10 @@ Data (database, thumbnails, optimized copies) lives in the platform data directo
 
 ### Firewall
 
-| Port | Use |
-|---|---|
-| TCP 7480 | HTTP API, UI and streams |
-| UDP 5353 | mDNS discovery |
+| Port      | Use                          |
+| --------- | ---------------------------- |
+| TCP 7480  | HTTP API, UI and streams     |
+| UDP 5353  | mDNS discovery               |
 | UDP 47481 | Broadcast discovery fallback |
 
 ## Run the desktop app
@@ -86,9 +86,15 @@ automatically. A manual address field exists for networks that block multicast a
 ```sh
 cargo run -p reelhouse-server        # API on :7480
 pnpm web:dev                         # UI on http://localhost:5480, /api proxied to :7480
-pnpm web:check                       # svelte-check / TypeScript
+pnpm check                           # Vite+ format/lint/type-check, then svelte-check
+pnpm fix                             # apply formatting and lint fixes
 cargo test -p api-types              # regenerate web/src/api/gen/*.ts after changing api-types
 ```
+
+The JS toolchain is [Vite+](https://viteplus.dev) (`vp dev`, `vp build`, `vp check`), pinned through the pnpm
+catalog in `pnpm-workspace.yaml`. Styling is Tailwind v4: theme colors are in `web/src/app.css`, and the
+reusable pieces (`Button`, `Input`, `Select`, `Card`, `Badge`, `Menu`, …) are Svelte components in
+`web/src/lib/ui`, with their class variants (class-variance-authority) in `web/src/lib/ui/variants.ts`.
 
 ## How playback is decided
 
@@ -112,7 +118,7 @@ patent-licensing decision in Chromium's open-source builds, not a Reelhouse bug.
 there is a cost:
 
 - H.264/HEVC files are transcoded live to **VP9/Opus WebM** for the desktop app. libvpx-vp9 in realtime mode
-  manages ~13× realtime at 720p on an M-series Mac, but 4K will struggle. There's no hardware VP9/AV1 *encoder*
+  manages ~13× realtime at 720p on an M-series Mac, but 4K will struggle. There's no hardware VP9/AV1 _encoder_
   on Macs; NVIDIA (RTX 40+) and Intel Arc have AV1 encoders, which the server prefers when present.
 - **Optimize with AV1/Opus** gives you files that every client, including the desktop app, plays directly.
 - Or build CEF with `proprietary_codecs=true ffmpeg_branding=Chrome` and point `CEF_PATH` at it when building

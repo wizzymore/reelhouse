@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, lazyPlugins } from "vite-plus";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -7,7 +7,7 @@ import tailwindcss from "@tailwindcss/vite";
 const server = process.env.REELHOUSE_DEV_SERVER ?? "http://localhost:7480";
 
 export default defineConfig({
-  plugins: [tailwindcss(), svelte()],
+  plugins: lazyPlugins(() => [tailwindcss(), svelte()]),
   server: {
     port: 5480,
     strictPort: true,

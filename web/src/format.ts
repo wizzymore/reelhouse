@@ -42,7 +42,9 @@ export function episodeLabel(item: MediaItem): string {
 }
 
 export function displayTitle(item: MediaItem): string {
-  return item.kind === "episode" && item.show_title ? `${item.show_title} · ${episodeLabel(item)}` : item.title;
+  return item.kind === "episode" && item.show_title
+    ? `${item.show_title} · ${episodeLabel(item)}`
+    : item.title;
 }
 
 export function progressFraction(item: MediaItem): number {

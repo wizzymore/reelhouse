@@ -2,7 +2,7 @@
   import type { Snippet } from "svelte";
   import type { HTMLSelectAttributes } from "svelte/elements";
   import { cn, type ClassValue } from "../cn";
-  import { fieldVariants } from "./Input.svelte";
+  import { fieldVariants } from "./variants";
 
   type Props = Omit<HTMLSelectAttributes, "class"> & { class?: ClassValue; children?: Snippet };
 

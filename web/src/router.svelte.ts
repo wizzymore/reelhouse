@@ -23,7 +23,11 @@ function parse(hash: string): Route {
     case "item":
       return { name: "item", id: Number(parts[1]) };
     case "play":
-      return { name: "play", id: Number(parts[1]), from: params.has("from") ? Number(params.get("from")) : null };
+      return {
+        name: "play",
+        id: Number(parts[1]),
+        from: params.has("from") ? Number(params.get("from")) : null,
+      };
     case "search":
       return { name: "search", q: params.get("q") ?? "" };
     case "settings":

@@ -10,7 +10,7 @@
   let episodes = $state<MediaItem[]>([]);
 
   $effect(() => {
-    live.version;
+    void live.version;
     api.libraryItems(library).then((items) => (episodes = items.filter((i) => (i.show_title ?? "Unknown show") === show)));
   });
 

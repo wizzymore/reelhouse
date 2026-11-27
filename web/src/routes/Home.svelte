@@ -11,7 +11,7 @@
   let error = $state("");
 
   $effect(() => {
-    live.version; // re-fetch when libraries change
+    void live.version; // re-fetch when libraries change
     api.home().then((d) => (data = d), (e) => (error = String(e)));
   });
 </script>
