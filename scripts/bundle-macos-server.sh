@@ -162,7 +162,14 @@ if $make_dmg; then
   cp -R "$app" "$staging/"
   ln -s /Applications "$staging/Applications"
   rm -f "$dmg"
-  hdiutil create -quiet -volname "Reelhouse Server" -srcfolder "$staging" -ov -format UDZO "$dmg"
+  # hdiutil sometimes fails with "Resource busy" right after the app is
+  # copied (e.g. while it's being scanned, common on CI runners): retry.
+  for attempt in 1 2 3 4 5; do
+    hdiutil create -volname "Reelhouse Server" -srcfolder "$staging" -ov -format UDZO "$dmg" && break
+    [[ $attempt == 5 ]] && { echo "hdiutil create failed $attempt times" >&2; exit 1; }
+    echo "hdiutil create failed (attempt $attempt), retrying in $((attempt * 5)) s…" >&2
+    sleep $((attempt * 5))
+  done
   [[ -n "${SIGN_IDENTITY:-}" ]] && codesign --force --sign "$SIGN_IDENTITY" "$dmg"
 fi
 
