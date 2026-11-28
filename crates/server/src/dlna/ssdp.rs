@@ -10,7 +10,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 
-use super::xml::{CDS_TYPE, CMS_TYPE, DEVICE_TYPE};
+use super::xml::{CDS_TYPE, CMS_TYPE, DEVICE_TYPE, server_header};
 
 const GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 const PORT: u16 = 1900;
@@ -53,11 +53,7 @@ impl Ssdp {
         Self {
             udn: format!("uuid:{server_id}"),
             http_port,
-            server: format!(
-                "{}/1.0 UPnP/1.0 Reelhouse/{}",
-                std::env::consts::OS,
-                env!("CARGO_PKG_VERSION")
-            ),
+            server: server_header(),
         }
     }
 

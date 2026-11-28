@@ -7,25 +7,53 @@
 //! - this module: device description and the ContentDirectory /
 //!   ConnectionManager SOAP services under `/dlna`.
 //! - `content`: how the library maps to folders (DIDL-Lite).
+//! - `gena`: event subscriptions, so TVs learn that the library changed.
 
 mod content;
+mod gena;
 mod ssdp;
 mod xml;
 
-use axum::Router;
-use axum::body::Body;
-use axum::extract::{Path, Request, State};
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
+use axum::{Extension, Router};
 use tokio_util::sync::CancellationToken;
 
 use crate::api::{ApiError, ApiResult};
 use crate::state::AppState;
 use crate::stream::serve_file;
 use content::{DLNA_FEATURES, ObjectId};
+use gena::{Events, Service};
 
-pub fn router() -> Router<AppState> {
+/// Start the DLNA server: the routes to nest under `/dlna`, and the
+/// discovery task. It stops (with a goodbye) on `shutdown`; await the handle
+/// after cancelling so the goodbye is actually sent.
+pub fn start(
+    state: &AppState,
+    http_port: u16,
+    shutdown: CancellationToken,
+) -> (Router<AppState>, tokio::task::JoinHandle<()>) {
+    let events = Events::new(source_protocol_info());
+    tokio::spawn(
+        events
+            .clone()
+            .run(state.events.subscribe(), shutdown.clone()),
+    );
+    let ssdp = ssdp::Ssdp::new(&state.info().id, http_port);
+    let discovery = tokio::spawn(async move {
+        if let Err(e) = ssdp.run(shutdown).await {
+            tracing::warn!("DLNA discovery disabled: {e:#}");
+        }
+    });
+    (router(events), discovery)
+}
+
+fn router(events: Arc<Events>) -> Router<AppState> {
     Router::new()
         .route("/description.xml", get(description))
         .route(
@@ -39,24 +67,37 @@ pub fn router() -> Router<AppState> {
         .route("/icon.png", get(icon))
         .route("/cds/control", post(cds_control))
         .route("/cms/control", post(cms_control))
-        .route("/cds/events", any(events))
-        .route("/cms/events", any(events))
+        .route("/cds/events", any(cds_events))
+        .route("/cms/events", any(cms_events))
         .route("/media/{id}", get(media))
+        .layer(Extension(events))
 }
 
-/// Start announcing on the LAN; stops (with a goodbye) on `shutdown`. Await
-/// the handle after cancelling so the goodbye is actually sent.
-pub fn start(
-    server_id: &str,
-    http_port: u16,
-    shutdown: CancellationToken,
-) -> tokio::task::JoinHandle<()> {
-    let ssdp = ssdp::Ssdp::new(server_id, http_port);
-    tokio::spawn(async move {
-        if let Err(e) = ssdp.run(shutdown).await {
-            tracing::warn!("DLNA discovery disabled: {e:#}");
-        }
-    })
+/// Everything `content::mime` can return: ConnectionManager's
+/// `SourceProtocolInfo`. Some players only show items whose type is listed.
+fn source_protocol_info() -> String {
+    [
+        "video/x-matroska",
+        "video/mp4",
+        "video/webm",
+        "video/x-msvideo",
+        "video/vnd.dlna.mpeg-tts",
+        "video/x-ms-wmv",
+        "video/x-flv",
+        "video/mpeg",
+        "video/ogg",
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/flac",
+        "audio/ogg",
+        "audio/wav",
+        "audio/aiff",
+        "audio/x-ms-wma",
+        "audio/aac",
+        "audio/x-matroska",
+    ]
+    .map(|m| format!("http-get:*:{m}:*"))
+    .join(",")
 }
 
 fn xml_response(body: String) -> Response {
@@ -116,23 +157,17 @@ fn base_url(s: &AppState, headers: &HeaderMap) -> String {
     }
 }
 
-/// Changes whenever something is added, so clients refresh cached listings.
-fn system_update_id(s: &AppState) -> u32 {
-    s.db.recently_added(1)
-        .ok()
-        .and_then(|v| v.first().map(|i| i.added_at as u32))
-        .unwrap_or(0)
-}
-
-async fn cds_control(State(s): State<AppState>, headers: HeaderMap, body: String) -> Response {
+async fn cds_control(
+    State(s): State<AppState>,
+    Extension(events): Extension<Arc<Events>>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
     let action = soap_action(&headers);
+    let update_id = events.system_update_id();
     match action.as_str() {
-        "Browse" => browse(&s, &headers, &body),
-        "GetSystemUpdateID" => soap_ok(
-            xml::CDS_TYPE,
-            &action,
-            &[("Id", system_update_id(&s).to_string())],
-        ),
+        "Browse" => browse(&s, &headers, &body, update_id),
+        "GetSystemUpdateID" => soap_ok(xml::CDS_TYPE, &action, &[("Id", update_id.to_string())]),
         "GetSearchCapabilities" => {
             soap_ok(xml::CDS_TYPE, &action, &[("SearchCaps", String::new())])
         }
@@ -141,7 +176,7 @@ async fn cds_control(State(s): State<AppState>, headers: HeaderMap, body: String
     }
 }
 
-fn browse(s: &AppState, headers: &HeaderMap, body: &str) -> Response {
+fn browse(s: &AppState, headers: &HeaderMap, body: &str, update_id: u32) -> Response {
     let arg = |name| xml::element(body, name).unwrap_or_default();
     let Some(id) = ObjectId::parse(&arg("ObjectID")) else {
         return soap_error(701, "No such object");
@@ -183,7 +218,7 @@ fn browse(s: &AppState, headers: &HeaderMap, body: &str) -> Response {
             ("Result", didl),
             ("NumberReturned", returned.to_string()),
             ("TotalMatches", total.to_string()),
-            ("UpdateID", system_update_id(s).to_string()),
+            ("UpdateID", update_id.to_string()),
         ],
     )
 }
@@ -191,37 +226,11 @@ fn browse(s: &AppState, headers: &HeaderMap, body: &str) -> Response {
 async fn cms_control(headers: HeaderMap) -> Response {
     let action = soap_action(&headers);
     match action.as_str() {
-        "GetProtocolInfo" => {
-            // Everything `content::mime` can return: some players only show
-            // items whose type is listed here.
-            let source = [
-                "video/x-matroska",
-                "video/mp4",
-                "video/webm",
-                "video/x-msvideo",
-                "video/vnd.dlna.mpeg-tts",
-                "video/x-ms-wmv",
-                "video/x-flv",
-                "video/mpeg",
-                "video/ogg",
-                "audio/mpeg",
-                "audio/mp4",
-                "audio/flac",
-                "audio/ogg",
-                "audio/wav",
-                "audio/aiff",
-                "audio/x-ms-wma",
-                "audio/aac",
-                "audio/x-matroska",
-            ]
-            .map(|m| format!("http-get:*:{m}:*"))
-            .join(",");
-            soap_ok(
-                xml::CMS_TYPE,
-                &action,
-                &[("Source", source), ("Sink", String::new())],
-            )
-        }
+        "GetProtocolInfo" => soap_ok(
+            xml::CMS_TYPE,
+            &action,
+            &[("Source", source_protocol_info()), ("Sink", String::new())],
+        ),
         "GetCurrentConnectionIDs" => {
             soap_ok(xml::CMS_TYPE, &action, &[("ConnectionIDs", "0".into())])
         }
@@ -242,20 +251,23 @@ async fn cms_control(headers: HeaderMap) -> Response {
     }
 }
 
-/// GENA eventing. Some TVs subscribe before browsing; we accept the
-/// subscription (the library rarely changes while browsing) without sending
-/// events.
-async fn events(method: Method) -> Response {
-    match method.as_str() {
-        "SUBSCRIBE" => Response::builder()
-            .status(StatusCode::OK)
-            .header("SID", format!("uuid:{}", uuid::Uuid::new_v4()))
-            .header("TIMEOUT", "Second-1800")
-            .body(Body::empty())
-            .unwrap_or_default(),
-        "UNSUBSCRIBE" => StatusCode::OK.into_response(),
-        _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
-    }
+/// Event subscriptions (see `gena`).
+async fn cds_events(
+    Extension(events): Extension<Arc<Events>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    events.handle(Service::ContentDirectory, &method, &headers, peer.ip())
+}
+
+async fn cms_events(
+    Extension(events): Extension<Arc<Events>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    events.handle(Service::ConnectionManager, &method, &headers, peer.ip())
 }
 
 /// The original file with the headers DLNA renderers look for. Byte ranges

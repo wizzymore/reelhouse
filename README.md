@@ -218,6 +218,9 @@ the input / connected-devices list) named after the server. Browse **Movies**, *
 `audioBook` items with their author, so players that know audiobooks treat them as such. Some TVs list audio only
 in their Music section, not under Videos or All.
 
+TVs that subscribe to events (UPnP GENA) are told when the library changes (after a scan, a library edit or
+removal) and when the server restarts, so they reload their folder lists instead of showing cached ones.
+
 The TV gets the **original file**, untouched, with byte-range seeking, and plays it with its own decoder: 4K, HDR10,
 Dolby Vision and Dolby Digital Plus work as well as the TV supports them. Subtitles inside the file are handled
 by the TV's player. Playback position and subtitle choices are the TV's own (not synced with Reelhouse).

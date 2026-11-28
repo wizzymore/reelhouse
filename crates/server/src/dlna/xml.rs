@@ -4,6 +4,15 @@ pub const DEVICE_TYPE: &str = "urn:schemas-upnp-org:device:MediaServer:1";
 pub const CDS_TYPE: &str = "urn:schemas-upnp-org:service:ContentDirectory:1";
 pub const CMS_TYPE: &str = "urn:schemas-upnp-org:service:ConnectionManager:1";
 
+/// `SERVER` header of SSDP and GENA messages.
+pub fn server_header() -> String {
+    format!(
+        "{}/1.0 UPnP/1.0 Reelhouse/{}",
+        std::env::consts::OS,
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 /// Escape text for XML element content and attribute values.
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

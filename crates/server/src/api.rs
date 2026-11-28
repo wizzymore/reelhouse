@@ -356,6 +356,8 @@ async fn delete_library(State(s): State<AppState>, Path(id): Path<i64>) -> ApiRe
         }
     }
     s.db.delete_library(id)?;
+    // DLNA clients list libraries at their root.
+    s.emit(ServerEvent::LibraryChanged { library_id: id });
     Ok(StatusCode::NO_CONTENT)
 }
 

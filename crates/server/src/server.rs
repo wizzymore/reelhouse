@@ -177,8 +177,9 @@ pub async fn serve(
     let mut api = Router::new().nest("/api", api::router());
     let mut ssdp = None;
     if !opts.no_dlna {
-        api = api.nest("/dlna", dlna::router());
-        ssdp = Some(dlna::start(&info.id, opts.port, shutdown.clone()));
+        let (routes, discovery) = dlna::start(&state, opts.port, shutdown.clone());
+        api = api.nest("/dlna", routes);
+        ssdp = Some(discovery);
     }
     let mut app = api.with_state(state.clone());
     // The build script puts the UI in `web/` next to the binary; in the macOS

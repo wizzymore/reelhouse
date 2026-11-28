@@ -757,7 +757,12 @@ mod tests {
             .unwrap();
         }
         let books = children(&db, &ObjectId::Library(lib)).unwrap().unwrap();
-        let [Entry::Container { id: book, title, .. }] = books.as_slice() else {
+        let [
+            Entry::Container {
+                id: book, title, ..
+            },
+        ] = books.as_slice()
+        else {
             panic!("expected one book")
         };
         assert_eq!(title, "The Book — The Author");
