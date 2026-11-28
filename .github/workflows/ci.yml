@@ -5,6 +5,9 @@
 # tag. Package builds restore what these jobs save and only compile what
 # changed.
 #
+# Windows jobs run on a self-hosted runner (label `windows-build`); see
+# package.yml.
+#
 # Keep in step with package.yml: same Rust targets, the same rust-cache
 # `shared-key`s and the same CARGO_*/RUST* environment (rust-cache includes
 # those in the cache key), and the same build commands, so the caches match.
@@ -61,7 +64,7 @@ jobs:
 
   server-windows:
     name: Server (Windows x64)
-    runs-on: windows-latest
+    runs-on: [self-hosted, windows-build]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -104,7 +107,7 @@ jobs:
 
   client-windows:
     name: Client (Windows x64)
-    runs-on: windows-latest
+    runs-on: [self-hosted, windows-build]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

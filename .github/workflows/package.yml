@@ -16,6 +16,10 @@
 # Anyway), Windows SmartScreen shows
 # "More info → Run anyway".
 #
+# Windows jobs run on a self-hosted runner (label `windows-build`) to save
+# Actions minutes; it needs Rust (MSVC), Git Bash on the runner's PATH and
+# Inno Setup 6 (installed with winget if missing).
+#
 # Speed: tests run in ci.yml (on every push to master), not here. ci.yml also
 # saves the build caches these jobs restore (caches saved by a tag build can't
 # be used by the next tag), so keep the rust-cache keys, targets, build
@@ -83,7 +87,7 @@ jobs:
 
   server-windows:
     name: Server (Windows x64)
-    runs-on: windows-latest
+    runs-on: [self-hosted, windows-build]
     env:
       # BtbN's static GPL builds, latest of this FFmpeg release branch.
       FFMPEG_BRANCH: "9.0"
@@ -103,8 +107,10 @@ jobs:
       - name: Install Inno Setup
         shell: pwsh
         run: |
-          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup --no-progress -y
+          $found = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+                   "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ }
+          if (-not $found) {
+            winget install --id JRSoftware.InnoSetup -e --silent --accept-source-agreements --accept-package-agreements
           }
       - name: Build zip and installer (with ffmpeg)
         shell: pwsh
@@ -157,7 +163,7 @@ jobs:
 
   client-windows:
     name: Client (Windows x64)
-    runs-on: windows-latest
+    runs-on: [self-hosted, windows-build]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
