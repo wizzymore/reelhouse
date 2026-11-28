@@ -16,9 +16,13 @@
 # Anyway), Windows SmartScreen shows
 # "More info → Run anyway".
 #
-# Windows jobs run on a self-hosted runner (label `windows-build`) to save
-# Actions minutes; it needs Rust (MSVC), Git Bash on the runner's PATH and
-# Inno Setup 6 (installed with winget if missing).
+# macOS and Windows jobs run on self-hosted runners (matched by the labels
+# every runner gets: `macOS`, `Windows`/`X64`) to save Actions minutes; only
+# the release job uses a GitHub-hosted runner. The actions install Rust, Node
+# and pnpm. The Mac also needs the Xcode Command Line Tools (codesign,
+# hdiutil, lipo); the Windows machine needs the MSVC build tools, Git Bash on
+# the runner's PATH and Inno Setup 6 (installed with winget if missing).
+# Each machine runs its jobs one at a time.
 #
 # Speed: tests run in ci.yml (on every push to master), not here. ci.yml also
 # saves the build caches these jobs restore (caches saved by a tag build can't
@@ -46,13 +50,13 @@ env:
 jobs:
   server-macos:
     name: Server (macOS ${{ matrix.label }})
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS]
     strategy:
       fail-fast: false
       matrix:
         include:
           - { target: aarch64-apple-darwin, label: arm64 }
-          # Cross-compiled on the Apple Silicon runner.
+          # Cross-compiled on an Apple Silicon Mac.
           - { target: x86_64-apple-darwin, label: intel }
     steps:
       - uses: actions/checkout@v7
@@ -87,7 +91,7 @@ jobs:
 
   server-windows:
     name: Server (Windows x64)
-    runs-on: [self-hosted, windows-build]
+    runs-on: [self-hosted, Windows, X64]
     env:
       # BtbN's static GPL builds, latest of this FFmpeg release branch.
       FFMPEG_BRANCH: "9.0"
@@ -123,7 +127,7 @@ jobs:
 
   client-macos:
     name: Client (macOS, universal)
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -163,7 +167,7 @@ jobs:
 
   client-windows:
     name: Client (Windows x64)
-    runs-on: [self-hosted, windows-build]
+    runs-on: [self-hosted, Windows, X64]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

@@ -5,8 +5,7 @@
 # tag. Package builds restore what these jobs save and only compile what
 # changed.
 #
-# Windows jobs run on a self-hosted runner (label `windows-build`); see
-# package.yml.
+# All jobs run on self-hosted runners; see package.yml.
 #
 # Keep in step with package.yml: same Rust targets, the same rust-cache
 # `shared-key`s and the same CARGO_*/RUST* environment (rust-cache includes
@@ -34,7 +33,7 @@ env:
 jobs:
   server-macos:
     name: Server (macOS ${{ matrix.label }})
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS]
     strategy:
       fail-fast: false
       matrix:
@@ -64,7 +63,7 @@ jobs:
 
   server-windows:
     name: Server (Windows x64)
-    runs-on: [self-hosted, windows-build]
+    runs-on: [self-hosted, Windows, X64]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -85,7 +84,7 @@ jobs:
 
   client-macos:
     name: Client (macOS, universal)
-    runs-on: macos-latest
+    runs-on: [self-hosted, macOS]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -107,7 +106,7 @@ jobs:
 
   client-windows:
     name: Client (Windows x64)
-    runs-on: [self-hosted, windows-build]
+    runs-on: [self-hosted, Windows, X64]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
