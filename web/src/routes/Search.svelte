@@ -13,13 +13,14 @@
   });
 </script>
 
-<h1>Results for “{q}”</h1>
+<span data-ready hidden></span>
+<h1>Results for "{q}"</h1>
 {#if results === null}
   <p class="text-muted">Searching…</p>
 {:else if results.length === 0}
   <p class="text-muted">Nothing found.</p>
 {:else}
-  <MediaGrid>
+  <MediaGrid posters>
     {#each results as item (item.id)}<MediaCard {item} />{/each}
   </MediaGrid>
 {/if}

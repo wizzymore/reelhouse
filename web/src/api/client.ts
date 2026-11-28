@@ -4,6 +4,7 @@ import type { HomeResponse } from "./gen/HomeResponse";
 import type { Job } from "./gen/Job";
 import type { Library } from "./gen/Library";
 import type { LibraryUpdate } from "./gen/LibraryUpdate";
+import type { MatchCandidate } from "./gen/MatchCandidate";
 import type { MediaItem } from "./gen/MediaItem";
 import type { NewLibrary } from "./gen/NewLibrary";
 import type { OptimizeProfile } from "./gen/OptimizeProfile";
@@ -40,6 +41,14 @@ export const url = (path: string) => base() + path;
 export const thumbUrl = (id: number) => url(`/api/items/${id}/thumbnail`);
 /** HDR thumbnail (AVIF) of an HDR video; the JPEG when there is none. */
 export const hdrThumbUrl = (id: number) => url(`/api/items/${id}/thumbnail/hdr`);
+/** A video's frame cropped to 2:3 around its subject; the plain thumbnail until it exists. */
+export const portraitThumbUrl = (id: number) => url(`/api/items/${id}/thumbnail/portrait`);
+/** A movie's poster, or a movie's backdrop / an episode's still (from TMDB). */
+export const artUrl = (id: number, art: "poster" | "backdrop") => url(`/api/items/${id}/${art}`);
+/** A TMDB picture (`/abc.jpg`), through the server's cache. */
+export const tmdbImageUrl = (file: string, size: "w92" | "w185" | "h632" = "w185") => url(`/api/tmdb/${size}${file}`);
+/** A show's poster or backdrop, an album's or book's cover. */
+export const groupArtUrl = (id: number, art: "poster" | "backdrop") => url(`/api/groups/${id}/${art}`);
 
 export const api = {
   status: () => req<ServerStatus>("GET", "/api/status"),
@@ -66,6 +75,16 @@ export const api = {
   updateStatus: () => req<UpdateStatus>("GET", "/api/update"),
   updateCheck: () => req<UpdateStatus>("POST", "/api/update/check"),
   updateInstall: () => req<void>("POST", "/api/update/install"),
+  /** "Fix match" candidates: the movie, or the item's show / album / book. */
+  matchSearch: (id: number, q: string, opts: { year?: number | null; creator?: string } = {}) => {
+    const p = new URLSearchParams({ q });
+    if (opts.year) p.set("year", String(opts.year));
+    if (opts.creator) p.set("creator", opts.creator);
+    return req<MatchCandidate[]>("GET", `/api/items/${id}/match?${p}`);
+  },
+  /** Movies in the libraries most like this one. */
+  similar: (id: number) => req<MediaItem[]>("GET", `/api/items/${id}/similar`),
+  setMatch: (id: number, matchId: string) => req<MediaItem>("POST", `/api/items/${id}/match`, { id: matchId }),
   jobs: () => req<Job[]>("GET", "/api/jobs"),
   cancelJob: (id: number) => req<void>("POST", `/api/jobs/${id}/cancel`),
 };

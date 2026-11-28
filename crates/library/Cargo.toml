@@ -8,6 +8,7 @@ api-types.workspace = true
 media.workspace = true
 anyhow.workspace = true
 futures.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 regex.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

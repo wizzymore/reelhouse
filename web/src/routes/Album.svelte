@@ -1,8 +1,10 @@
 <script lang="ts">
   import { api, thumbUrl } from "../api/client";
   import type { MediaItem } from "../api/gen/MediaItem";
-  import { Button } from "../lib/ui";
-  import { href } from "../router.svelte";
+  import MatchDialog from "../components/MatchDialog.svelte";
+  import { Badge, Button } from "../lib/ui";
+  import { groupCoverUrl } from "../meta";
+  import { href, morphKey } from "../router.svelte";
   import { live } from "../store.svelte";
   import { duration, runtime } from "../format";
   import {
@@ -35,7 +37,12 @@
   });
 
   const cover = $derived(tracks.find((t) => t.has_thumbnail));
-  const year = $derived(tracks.find((t) => t.year)?.year);
+  /** The album's or book's details, once looked up. */
+  const info = $derived(tracks.find((t) => t.group)?.group ?? null);
+  const year = $derived(tracks.find((t) => t.year)?.year ?? info?.year);
+  let matching = $state(false);
+  /** The cover and title move here from the album's card (router.svelte.ts). */
+  const morph = $derived(morphKey({ name: "album", library, artist, album }));
   const total = $derived(tracks.reduce((s, t) => s + (t.info?.duration_secs ?? 0), 0));
   const discs = $derived(new Set(tracks.map((t) => t.disc ?? 1)).size);
   const playingHere = $derived(current() != null && tracks.some((t) => t.id === current()?.id));
@@ -64,25 +71,57 @@
   }
 </script>
 
-<div class="mb-8 flex flex-wrap items-end gap-6">
-  <div class="size-56 shrink-0 overflow-hidden rounded-xl border border-line bg-surface-3">
+{#if loaded}<span data-ready hidden></span>{/if}
+<!-- Like a movie page: the cover fills its column, the details sit beside it. -->
+<div class="mb-8 grid items-start gap-8 min-[760px]:grid-cols-[minmax(200px,320px)_minmax(0,1fr)]">
+  <div
+    class="aspect-square w-full max-w-[320px] overflow-hidden rounded-xl border border-line bg-surface-3"
+    data-morph="poster"
+    data-morph-id={morph}
+  >
     {#if cover}
       <img class="block size-full object-cover" src={thumbUrl(cover.id)} alt="" />
+    {:else if groupCoverUrl(tracks[0])}
+      <img class="block size-full object-cover" src={groupCoverUrl(tracks[0])} alt="" />
     {:else}
       <div class="grid h-full place-content-center text-6xl text-muted">{book ? "📖" : "♪"}</div>
     {/if}
   </div>
   <div class="min-w-0">
     <div class="text-sm text-muted uppercase">{book ? "Audiobook" : "Album"}</div>
-    <h1 class="my-1">{album}</h1>
+    <h1 class="my-1" title={album}>
+      <span class="inline-block" data-morph="title" data-morph-id={morph}>{info?.title ?? album}</span>
+    </h1>
     <div class="text-muted">
-      {book ? "by " : ""}{artist}{year ? ` · ${year}` : ""}
+      <span title={artist}>{book ? "by " : ""}{info?.creator ?? artist}</span>{year ? ` · ${year}` : ""}
       {#if book}
         · {runtime(total)}{chapters.length ? ` · ${chapters.length} chapters` : tracks.length > 1 ? ` · ${tracks.length} parts` : ""}
       {:else}
         · {tracks.length} songs{total ? ` · ${runtime(total)}` : ""}
       {/if}
     </div>
+    {#if book && info}
+      <div class="mt-1 grid gap-0.5 text-sm text-muted">
+        {#if info.subtitle}<div class="text-fg/80 italic">{info.subtitle}</div>{/if}
+        {#if info.narrators.length}<div>Narrated by <span class="text-fg">{info.narrators.join(", ")}</span></div>{/if}
+        {#if info.series}
+          <div>{info.series_position ? `Book ${info.series_position} of ` : ""}<span class="text-fg">{info.series}</span></div>
+        {/if}
+        {#if info.publisher || info.rating}
+          <div>
+            {info.publisher ?? ""}{#if info.publisher && info.rating}{" · "}{/if}{#if info.rating}<span title="Audible rating, out of 5">★ {info.rating.toFixed(1)}</span>{/if}
+          </div>
+        {/if}
+      </div>
+    {/if}
+    {#if info?.genres.length}
+      <div class="mt-2 flex flex-wrap gap-1.5">
+        {#each info.genres as g (g)}<Badge>{g}</Badge>{/each}
+      </div>
+    {/if}
+    {#if info?.overview}
+      <p class="mt-3 mb-0 line-clamp-4 max-w-[70ch] leading-relaxed" title={info.overview}>{info.overview}</p>
+    {/if}
     {#if started}
       <div class="mt-3 flex max-w-sm items-center gap-2 text-sm text-muted">
         <div class="h-1 flex-1 rounded bg-surface-3">
@@ -115,6 +154,10 @@
         >
       {/if}
       <Button variant="ghost" href={href({ name: "library", id: library })}>{book ? "All books" : "All albums"}</Button>
+      {#if tracks[0]}
+        <Button variant="ghost" onclick={() => (matching = true)}>Fix match</Button>
+        <MatchDialog item={tracks[0]} books={book} bind:open={matching} />
+      {/if}
     </div>
   </div>
 </div>

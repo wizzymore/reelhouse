@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result};
 use api_types::{
-    Job, JobKind, JobStatus, Library, LibraryKind, MediaInfo, MediaItem, MediaKind, NewLibrary,
-    OptimizeProfile, OptimizedVersion, Progress, TrackPrefs,
+    GroupMeta, ItemMeta, Job, JobKind, JobStatus, Library, LibraryKind, MediaInfo, MediaItem,
+    MediaKind, NewLibrary, OptimizeProfile, OptimizedVersion, Progress, TrackPrefs,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -62,10 +62,66 @@ pub struct KnownFile {
 const ITEM_COLUMNS: &str = "i.id, i.library_id, i.kind, i.title, i.year, i.show_title, i.season, i.episode, \
     i.path, i.size, i.info, i.has_thumb, i.optimized_profile, i.optimized_size, i.optimized_info, i.added_at, \
     p.position, p.watched, p.updated_at, t.item_id, t.subtitle, t.audio_track, \
-    i.artist, i.album, i.album_artist, i.track_no, i.disc";
+    i.artist, i.album, i.album_artist, i.track_no, i.disc, m.data, g.id, g.data";
 
-const ITEM_FROM: &str =
-    "items i LEFT JOIN progress p ON p.item_id = i.id LEFT JOIN track_prefs t ON t.item_id = i.id";
+/// An item's group in `group_meta`: episodes → their show, tracks → their
+/// album or book (see [`album_key`]).
+const ITEM_FROM: &str = "items i LEFT JOIN progress p ON p.item_id = i.id \
+    LEFT JOIN track_prefs t ON t.item_id = i.id \
+    LEFT JOIN item_meta m ON m.item_id = i.id AND m.status = 'matched' \
+    LEFT JOIN group_meta g ON g.library_id = i.library_id AND g.status = 'matched' AND ( \
+      (i.kind = 'episode' AND g.kind = 'show' AND g.name = i.show_title) OR \
+      (i.kind = 'track' AND g.kind = 'album' AND g.name = COALESCE(i.album_artist, '') || char(31) || COALESCE(i.album, '')))";
+
+/// Kinds of [`GroupMeta`] rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupKind {
+    /// Named by the show title.
+    Show,
+    /// Albums and audiobooks, named by [`album_key`].
+    Album,
+}
+
+impl GroupKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Show => "show",
+            Self::Album => "album",
+        }
+    }
+}
+
+/// How albums and books are named: album artist (or author), U+001F, album.
+pub fn album_key(album_artist: Option<&str>, album: Option<&str>) -> String {
+    format!(
+        "{}\u{1f}{}",
+        album_artist.unwrap_or_default(),
+        album.unwrap_or_default()
+    )
+}
+
+/// How far metadata matching got for an item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetaState {
+    /// `matched` or `not_found`.
+    pub status: String,
+    /// What was searched for.
+    pub query: String,
+    pub fetched_at: i64,
+    pub locked: bool,
+    /// The match (when matched).
+    pub meta: Option<ItemMeta>,
+}
+
+/// How far metadata matching got for a show, album or book.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupState {
+    pub id: i64,
+    pub status: String,
+    pub fetched_at: i64,
+    pub locked: bool,
+    pub meta: Option<GroupMeta>,
+}
 
 fn job_kind(s: &str) -> JobKind {
     if s == "optimize" {
@@ -161,6 +217,11 @@ fn item_from_row(r: &Row) -> rusqlite::Result<MediaItem> {
                 audio_track: r.get(21)?,
             }),
             None => None,
+        },
+        meta: json(r.get(27)?),
+        group: match (r.get::<_, Option<i64>>(28)?, json::<GroupMeta>(r.get(29)?)) {
+            (Some(id), Some(meta)) => Some(GroupMeta { id, ..meta }),
+            _ => None,
         },
     })
 }
@@ -429,7 +490,8 @@ impl Db {
         let like = format!("%{}%", q.replace(['%', '_'], ""));
         self.query_items(
             "WHERE i.title LIKE ?1 OR i.show_title LIKE ?1 OR i.artist LIKE ?1 OR i.album LIKE ?1 \
-             OR i.album_artist LIKE ?1 ORDER BY i.title COLLATE NOCASE LIMIT ?2",
+             OR i.album_artist LIKE ?1 OR json_extract(m.data, '$.title') LIKE ?1 \
+             OR json_extract(g.data, '$.title') LIKE ?1 ORDER BY i.title COLLATE NOCASE LIMIT ?2",
             params![like, limit],
         )
     }
@@ -454,6 +516,127 @@ impl Db {
                 },
             )
             .optional()?)
+    }
+
+    // ---- metadata ----
+
+    /// Matching state of every item in a library that has been tried.
+    pub fn meta_states(&self, library_id: i64) -> Result<HashMap<i64, MetaState>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT m.item_id, m.status, m.query, m.fetched_at, m.data FROM item_meta m \
+             JOIN items i ON i.id = m.item_id WHERE i.library_id = ?1",
+        )?;
+        let rows = st.query_map([library_id], |r| {
+            let status: String = r.get(1)?;
+            let meta = json::<ItemMeta>(r.get(4)?).filter(|_| status == "matched");
+            Ok((
+                r.get::<_, i64>(0)?,
+                MetaState {
+                    status,
+                    query: r.get(2)?,
+                    fetched_at: r.get(3)?,
+                    locked: meta.as_ref().is_some_and(|m| m.locked),
+                    meta,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// `meta`: the match, or `None` for "not found".
+    pub fn set_item_meta(&self, item_id: i64, query: &str, meta: Option<&ItemMeta>) -> Result<()> {
+        let data = meta.map(serde_json::to_string).transpose()?;
+        let status = if meta.is_some() {
+            "matched"
+        } else {
+            "not_found"
+        };
+        self.c().execute(
+            "INSERT INTO item_meta(item_id, status, query, data, fetched_at) VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(item_id) DO UPDATE SET status = excluded.status, query = excluded.query, \
+               data = excluded.data, fetched_at = excluded.fetched_at",
+            params![item_id, status, query, data, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Matching state of a library's shows or albums, by name.
+    pub fn group_states(
+        &self,
+        library_id: i64,
+        kind: GroupKind,
+    ) -> Result<HashMap<String, GroupState>> {
+        let c = self.c();
+        let mut st = c.prepare(
+            "SELECT name, id, status, fetched_at, data FROM group_meta WHERE library_id = ?1 AND kind = ?2",
+        )?;
+        let rows = st.query_map(params![library_id, kind.as_str()], |r| {
+            let id: i64 = r.get(1)?;
+            let status: String = r.get(2)?;
+            let meta = json::<GroupMeta>(r.get(4)?)
+                .filter(|_| status == "matched")
+                .map(|m| GroupMeta { id, ..m });
+            Ok((
+                r.get::<_, String>(0)?,
+                GroupState {
+                    id,
+                    status,
+                    fetched_at: r.get(3)?,
+                    locked: meta.as_ref().is_some_and(|m| m.locked),
+                    meta,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Store a group's match (`None`: not found); returns the group's id.
+    pub fn set_group_meta(
+        &self,
+        library_id: i64,
+        kind: GroupKind,
+        name: &str,
+        meta: Option<&GroupMeta>,
+    ) -> Result<i64> {
+        let data = meta.map(serde_json::to_string).transpose()?;
+        let status = if meta.is_some() {
+            "matched"
+        } else {
+            "not_found"
+        };
+        let c = self.c();
+        c.execute(
+            "INSERT INTO group_meta(library_id, kind, name, status, data, fetched_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT(library_id, kind, name) DO UPDATE SET status = excluded.status, \
+               data = excluded.data, fetched_at = excluded.fetched_at",
+            params![library_id, kind.as_str(), name, status, data, now()],
+        )?;
+        Ok(c.query_row(
+            "SELECT id FROM group_meta WHERE library_id = ?1 AND kind = ?2 AND name = ?3",
+            params![library_id, kind.as_str(), name],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Forget a library's shows, albums and books that no longer have items;
+    /// returns their ids (their pictures can go too).
+    pub fn delete_orphan_groups(&self, library_id: i64) -> Result<Vec<i64>> {
+        let c = self.c();
+        let ids: Vec<i64> = c
+            .prepare(
+                "SELECT g.id FROM group_meta g WHERE g.library_id = ?1 AND NOT EXISTS \
+                 (SELECT 1 FROM items i WHERE i.library_id = g.library_id AND ( \
+                    (g.kind = 'show' AND i.kind = 'episode' AND i.show_title = g.name) OR \
+                    (g.kind = 'album' AND i.kind = 'track' AND \
+                       COALESCE(i.album_artist, '') || char(31) || COALESCE(i.album, '') = g.name)))",
+            )?
+            .query_map([library_id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in &ids {
+            c.execute("DELETE FROM group_meta WHERE id = ?1", [id])?;
+        }
+        Ok(ids)
     }
 
     // ---- progress ----

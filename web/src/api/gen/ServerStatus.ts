@@ -3,4 +3,25 @@ import type { HwAccelInfo } from "./HwAccelInfo";
 import type { OptimizeProfile } from "./OptimizeProfile";
 import type { ServerInfo } from "./ServerInfo";
 
-export type ServerStatus = { info: ServerInfo, ffmpeg_version: string | null, hw: HwAccelInfo, default_optimize_profile: OptimizeProfile, data_dir: string, };
+export type ServerStatus = { info: ServerInfo, ffmpeg_version: string | null, hw: HwAccelInfo, default_optimize_profile: OptimizeProfile, data_dir: string, 
+/**
+ * Details and pictures are looked up online (default on).
+ */
+online_metadata: boolean, 
+/**
+ * A TMDB key is set (in settings or `REELHOUSE_TMDB_KEY`), so movies
+ * and shows are looked up. The key itself is never sent to clients.
+ */
+tmdb: boolean, 
+/**
+ * The key comes from `REELHOUSE_TMDB_KEY` (can't be changed in settings).
+ */
+tmdb_from_env: boolean, 
+/**
+ * Audible store audiobooks are looked up in.
+ */
+audible_store: string, 
+/**
+ * The stores there are: `(code, name)`.
+ */
+audible_stores: Array<[string, string]>, };

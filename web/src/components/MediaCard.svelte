@@ -1,19 +1,40 @@
 <script lang="ts">
   import type { MediaItem } from "../api/gen/MediaItem";
   import Thumb from "./Thumb.svelte";
-  import { href } from "../router.svelte";
+  import Poster from "./Poster.svelte";
+  import { href, morphKey } from "../router.svelte";
   import { albumHref } from "../music.svelte";
-  import { displayTitle, episodeLabel, progressFraction, runtime } from "../format";
+  import { episodeLabel, progressFraction, runtime } from "../format";
+  import { itemTitle, itemYear, showTitle } from "../meta";
 
   let { item, link }: { item: MediaItem; link?: string } = $props();
   const progress = $derived(progressFraction(item));
+  // Movies and episodes: a tall poster card. Songs and audiobook parts keep
+  // their wide picture.
+  const tall = $derived(item.kind !== "track");
+  const title = $derived(item.kind === "episode" ? showTitle(item) : itemTitle(item));
+  const year = $derived(itemYear(item));
+  // A movie's poster, title and year move to its page (router.svelte.ts).
+  // Not episodes: their card shows the show, their page the episode.
+  const morph = $derived(item.kind === "movie" && !link ? morphKey({ name: "item", id: item.id }) : null);
 </script>
 
-<a class="group block min-w-0" href={link ?? (item.kind === "track" ? albumHref(item) : href({ name: "item", id: item.id }))}>
+<a
+  class="group block min-w-0"
+  data-morph-card
+  href={link ?? (item.kind === "track" ? albumHref(item) : href({ name: "item", id: item.id }))}
+>
   <div
-    class="relative aspect-video overflow-hidden rounded-[10px] border border-line bg-surface-3 transition group-hover:-translate-y-0.5 group-hover:border-accent"
+    data-morph={morph ? "poster" : undefined}
+    data-morph-id={morph}
+    class={[
+      "relative overflow-hidden rounded-[10px] border border-line bg-surface-3 transition group-hover:-translate-y-0.5 group-hover:border-accent",
+      tall ? "aspect-[2/3]" : "aspect-video",
+    ]}
   >
-    {#if item.has_thumbnail}
+    {#if tall}
+      <Poster {item} loading="lazy" />
+    {:else if item.has_thumbnail}
       <Thumb {item} class="block size-full object-cover" loading="lazy" />
     {:else}
       <div class="grid h-full place-content-center text-4xl text-muted">{item.title.slice(0, 1)}</div>
@@ -30,9 +51,18 @@
       </div>
     {/if}
   </div>
-  <div class="mt-2 truncate font-semibold">{item.kind === "episode" ? displayTitle(item) : item.title}</div>
-  <div class="truncate text-sm text-muted">
-    {item.kind === "episode" ? item.title : item.kind === "track" ? `${item.artist ?? ""} · ${item.album ?? ""}` : episodeLabel(item)}
-    {#if item.info?.duration_secs} · {runtime(item.info.duration_secs)}{/if}
+  <div class="mt-2 truncate font-semibold" {title}>
+    <span class="inline-block max-w-full truncate align-top" data-morph={morph ? "title" : undefined} data-morph-id={morph}
+      >{title}</span
+    >
+  </div>
+  <div class="truncate text-sm text-muted" data-morph={morph ? "meta" : undefined} data-morph-id={morph}>
+    {#if item.kind === "episode"}
+      {episodeLabel(item)} · {itemTitle(item)}
+    {:else if item.kind === "track"}
+      {item.artist ?? ""} · {item.album ?? ""}
+    {:else}
+      {year ?? ""}{#if year && item.info?.duration_secs}{" · "}{/if}{#if item.info?.duration_secs}{runtime(item.info.duration_secs)}{/if}
+    {/if}
   </div>
 </a>

@@ -20,6 +20,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::hls;
 use crate::jobs;
+use crate::metadata;
 use crate::state::AppState;
 use crate::stream;
 
@@ -70,6 +71,20 @@ pub fn router() -> Router<AppState> {
         .route("/items/{id}", get(item))
         .route("/items/{id}/thumbnail", get(stream::thumbnail))
         .route("/items/{id}/thumbnail/hdr", get(stream::hdr_thumbnail))
+        .route(
+            "/items/{id}/thumbnail/portrait",
+            get(stream::portrait_thumbnail),
+        )
+        .route("/items/{id}/poster", get(metadata::item_poster))
+        .route("/items/{id}/backdrop", get(metadata::item_backdrop))
+        .route(
+            "/items/{id}/match",
+            get(metadata::search).post(metadata::set_match),
+        )
+        .route("/items/{id}/similar", get(metadata::similar))
+        .route("/tmdb/{size}/{file}", get(metadata::tmdb_image))
+        .route("/groups/{id}/poster", get(metadata::group_poster))
+        .route("/groups/{id}/backdrop", get(metadata::group_backdrop))
         .route("/items/{id}/playback", post(stream::playback))
         .route("/items/{id}/file", get(stream::original_file))
         .route("/items/{id}/optimized/file", get(stream::optimized_file))
@@ -180,6 +195,11 @@ async fn status(State(s): State<AppState>) -> Json<ServerStatus> {
         hw: s.encoders.info(),
         default_optimize_profile: s.default_profile(),
         data_dir: s.data_dir.display().to_string(),
+        online_metadata: metadata::enabled(&s.db),
+        tmdb: metadata::key(&s.db).is_some(),
+        tmdb_from_env: metadata::key_from_env(),
+        audible_store: metadata::audible_store(&s.db),
+        audible_stores: metadata::audible_stores(),
     })
 }
 
@@ -198,6 +218,26 @@ async fn update_settings(
     }
     if let Some(p) = u.default_optimize_profile {
         s.db.set_setting("default_optimize_profile", p.as_str())?;
+    }
+    let mut look_up = false;
+    if let Some(key) = &u.tmdb_api_key {
+        if metadata::key_from_env() {
+            return Err(ApiError::bad_request(
+                "The TMDB key is set with REELHOUSE_TMDB_KEY on the server; change it there.",
+            ));
+        }
+        metadata::set_key(&s.db, key).await?;
+        look_up |= !key.trim().is_empty();
+    }
+    if let Some(store) = u.audible_store.as_deref() {
+        metadata::set_audible_store(&s.db, store)?;
+    }
+    if let Some(on) = u.online_metadata {
+        look_up |= on && !metadata::enabled(&s.db);
+        metadata::set_enabled(&s.db, on)?;
+    }
+    if look_up && metadata::enabled(&s.db) {
+        metadata::refresh_all(&s);
     }
     Ok(status(State(s)).await)
 }
@@ -354,6 +394,11 @@ async fn delete_library(State(s): State<AppState>, Path(id): Path<i64>) -> ApiRe
             && let Some((p, _, _)) = f.optimized
         {
             let _ = tokio::fs::remove_file(p).await;
+        }
+    }
+    for kind in [library::db::GroupKind::Show, library::db::GroupKind::Album] {
+        for g in s.db.group_states(id, kind)?.into_values() {
+            library::scan::remove_group_artwork(&s.thumbs_dir, g.id).await;
         }
     }
     s.db.delete_library(id)?;

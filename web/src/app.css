@@ -33,3 +33,38 @@
     accent-color: var(--color-accent);
   }
 }
+
+/* Page transitions (router.svelte.ts), as on Astro Records: the item's
+   picture, title and year line move from its card to its page; the rest of
+   the page crossfades quickly, without moving. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.76, 0, 0.24, 1);
+}
+::view-transition-group(morph-poster),
+::view-transition-group(morph-title),
+::view-transition-group(morph-meta) {
+  animation-duration: 400ms;
+  animation-timing-function: cubic-bezier(0.76, 0, 0.24, 1);
+}
+::view-transition-old(morph-poster),
+::view-transition-new(morph-poster),
+::view-transition-old(morph-title),
+::view-transition-new(morph-title),
+::view-transition-old(morph-meta),
+::view-transition-new(morph-meta) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.76, 0, 0.24, 1);
+}
+/* Text changes size between the two pages: crossfade the two renderings at
+   their own size instead of stretching one into the other. */
+::view-transition-old(morph-title),
+::view-transition-new(morph-title),
+::view-transition-old(morph-meta),
+::view-transition-new(morph-meta) {
+  height: 100%;
+  width: auto;
+  object-fit: none;
+  object-position: left center;
+}

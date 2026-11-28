@@ -10,6 +10,7 @@ mod dlna;
 mod hls;
 mod instance;
 mod jobs;
+mod metadata;
 mod notify;
 mod server;
 mod state;

@@ -201,16 +201,35 @@ pub async fn hdr_thumbnail(
     thumbnail(State(s), Path(id), req).await
 }
 
-fn thumbnail_response(mut res: Response, mime: Option<&'static str>) -> Response {
-    let h = res.headers_mut();
-    if let Some(mime) = mime
-        && h.contains_key(header::CONTENT_TYPE)
-    {
-        h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+/// The portrait (2:3) thumbnail of a video, for poster cards without a
+/// poster. Falls back to the normal one while there is none.
+pub async fn portrait_thumbnail(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    req: Request,
+) -> Response {
+    let portrait = library::scan::portrait_thumbnail_path(&s.thumbs_dir, id);
+    if tokio::fs::try_exists(&portrait).await.unwrap_or(false) {
+        return no_cache(serve_file(portrait, req).await);
     }
-    // Revalidated each time (a cheap 304 on the LAN): thumbnails are made
-    // again when files change or HDR thumbnails get added, at the same URL.
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    thumbnail(State(s), Path(id), req).await
+}
+
+fn thumbnail_response(mut res: Response, mime: Option<&'static str>) -> Response {
+    if let Some(mime) = mime
+        && res.headers().contains_key(header::CONTENT_TYPE)
+    {
+        res.headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    }
+    no_cache(res)
+}
+
+/// Pictures that can change at the same URL (thumbnails made again, a new
+/// match's poster): revalidated each time, a cheap 304 on the LAN.
+pub fn no_cache(mut res: Response) -> Response {
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     res
 }
 

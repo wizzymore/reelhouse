@@ -274,6 +274,7 @@
 </script>
 
 <svelte:window onkeydown={onKey} />
+<span data-ready hidden></span>
 
 <div
   class={["group/player fixed inset-0 overflow-hidden bg-black text-white", !controls && "controls-hidden cursor-none"]}

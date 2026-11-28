@@ -52,6 +52,7 @@
   search();
 </script>
 
+<span data-ready hidden></span>
 <div class="mx-auto my-[12vh] grid max-w-[560px] gap-4 px-6">
   <h1>Find your media server</h1>
   <p class="text-muted">Looking for Reelhouse servers on your network…</p>

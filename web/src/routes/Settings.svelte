@@ -56,6 +56,23 @@
     status = await api.updateSettings({ name, default_optimize_profile: null });
   }
 
+  let tmdbKey = $state("");
+  let metaError = $state("");
+  let metaBusy = $state(false);
+
+  async function saveMetadata(u: { tmdb_api_key?: string; online_metadata?: boolean; audible_store?: string }) {
+    metaBusy = true;
+    metaError = "";
+    try {
+      status = await api.updateSettings({ name: null, default_optimize_profile: null, ...u });
+      tmdbKey = "";
+    } catch (err) {
+      metaError = String(err).replace(/^Error: /, "");
+    } finally {
+      metaBusy = false;
+    }
+  }
+
   async function saveProfile(e: Event) {
     const p = (e.currentTarget as HTMLSelectElement).value as "h264_aac" | "av1_opus";
     status = await api.updateSettings({ name: null, default_optimize_profile: p });
@@ -93,6 +110,7 @@
 
   const statusLabel: Record<string, string> = { queued: "Queued", running: "Running", done: "Done", failed: "Failed", cancelled: "Cancelled" };
 </script>
+<span data-ready hidden></span>
 <h1>Settings</h1>
 
 <!-- min-w-0: let cards shrink to their column instead of growing with long names.
@@ -102,17 +120,19 @@
   <Card section class="grid grid-cols-1 gap-3">
     <h2 class="m-0">Libraries</h2>
     {#each live.libraries as lib (lib.id)}
-      <div class="flex flex-wrap items-center gap-2.5 border-b border-line py-2">
+      <!-- Name and folder on the left, type on the right, actions below. -->
+      <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2.5 border-b border-line py-3">
         <div class="min-w-0">
           <strong>{lib.name}</strong>
           <div class="text-sm break-all text-muted">{lib.path} · {lib.item_count} items</div>
         </div>
-        <div class="flex-1"></div>
         <Select title="Library type" value={lib.kind} onchange={(e) => changeKind(lib.id, lib.kind, e)}>
           {#each kinds as [k, label] (k)}<option value={k}>{label}</option>{/each}
         </Select>
-        <Button onclick={() => api.scanLibrary(lib.id)}>Rescan</Button>
-        <Button variant="danger" onclick={() => removeLibrary(lib.id, lib.name)}>Remove</Button>
+        <div class="col-span-2 flex flex-wrap gap-2.5">
+          <Button size="sm" onclick={() => api.scanLibrary(lib.id)}>Rescan</Button>
+          <Button size="sm" variant="danger" onclick={() => removeLibrary(lib.id, lib.name)}>Remove</Button>
+        </div>
       </div>
     {/each}
 
@@ -162,6 +182,82 @@
           </Select>
         </dd>
       </DescriptionList>
+    {/if}
+  </Card>
+
+  <Card section class="grid grid-cols-1 gap-3">
+    <h2 class="m-0">Online details</h2>
+    {#if status}
+      <label class="flex items-start gap-2.5">
+        <input
+          class="mt-1"
+          type="checkbox"
+          checked={status.online_metadata}
+          disabled={metaBusy}
+          onchange={(e) => saveMetadata({ online_metadata: e.currentTarget.checked })}
+        />
+        <span>
+          Look up posters, titles, descriptions and covers online
+          <span class="block text-sm text-muted">
+            The server sends titles, years, artists and authors from your files to The Movie Database (movies and
+            shows), MusicBrainz (music), and Audible and Open Library (audiobooks), and keeps the pictures. Nothing
+            else leaves this network.
+          </span>
+        </span>
+      </label>
+      {#if status.online_metadata}
+        <div class="grid gap-2">
+          <div class="flex items-center gap-2">
+            <strong>The Movie Database</strong>
+            <Badge variant={status.tmdb ? "accent" : undefined}>{status.tmdb ? "On" : "Needs a key"}</Badge>
+          </div>
+          {#if status.tmdb_from_env}
+            <p class="m-0 text-sm text-muted">The key comes from REELHOUSE_TMDB_KEY on the server.</p>
+          {:else}
+            <p class="m-0 text-sm text-muted">
+              Movies and shows need a free API key: sign up at
+              <a href="https://www.themoviedb.org/signup" target="_blank" rel="noreferrer">themoviedb.org</a>, then copy
+              the "API Key" or "API Read Access Token" from
+              <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noreferrer">Settings → API</a>.
+              Music and audiobooks need no key.
+            </p>
+            <form class="flex flex-wrap gap-2.5" onsubmit={(e) => (e.preventDefault(), saveMetadata({ tmdb_api_key: tmdbKey }))}>
+              <Input
+                class="min-w-48 flex-1"
+                type="password"
+                autocomplete="off"
+                placeholder={status.tmdb ? "Key saved; paste a new one to replace it" : "TMDB API key"}
+                bind:value={tmdbKey}
+              />
+              <Button type="submit" disabled={!tmdbKey.trim() || metaBusy}>Save</Button>
+              {#if status.tmdb}
+                <Button variant="ghost" disabled={metaBusy} onclick={() => saveMetadata({ tmdb_api_key: "" })}>Remove</Button>
+              {/if}
+            </form>
+          {/if}
+        </div>
+      {/if}
+      {#if status.online_metadata}
+        <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+          <div>
+            <strong>Audiobooks</strong>
+            <div class="text-sm text-muted">Audible store to look books up in (Open Library when Audible has nothing).</div>
+          </div>
+          <Select
+            title="Audible store"
+            value={status.audible_store}
+            disabled={metaBusy}
+            onchange={(e) => saveMetadata({ audible_store: e.currentTarget.value })}
+          >
+            {#each status.audible_stores as [code, label] (code)}<option value={code}>{label}</option>{/each}
+          </Select>
+        </div>
+      {/if}
+      {#if metaError}<p class="m-0 text-sm text-danger">{metaError}</p>{/if}
+      <p class="m-0 text-xs text-muted">
+        This product uses the TMDB API but is not endorsed or certified by TMDB. Album data from MusicBrainz, covers from
+        the Cover Art Archive, book data from Audible and Open Library.
+      </p>
     {/if}
   </Card>
 

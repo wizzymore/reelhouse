@@ -245,6 +245,147 @@ pub struct MediaItem {
     pub track_prefs: Option<TrackPrefs>,
     #[ts(type = "number")]
     pub added_at: i64,
+    /// Details from TMDB (movies and episodes), once matched.
+    #[serde(default)]
+    pub meta: Option<ItemMeta>,
+    /// What the item belongs to, once matched: an episode's show (TMDB), a
+    /// song's album (MusicBrainz) or an audiobook part's book (Open Library).
+    #[serde(default)]
+    pub group: Option<GroupMeta>,
+}
+
+/// Details of a movie or episode from The Movie Database. Pictures are
+/// downloaded by the server: `/api/items/{id}/poster` and `/backdrop`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, Default, PartialEq)]
+#[ts(export)]
+pub struct ItemMeta {
+    #[ts(type = "number")]
+    pub tmdb_id: i64,
+    /// Official title (movies) or episode name.
+    pub title: Option<String>,
+    pub year: Option<i32>,
+    pub overview: Option<String>,
+    pub tagline: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    /// TMDB user score, 0–10.
+    pub rating: Option<f32>,
+    pub runtime_mins: Option<u32>,
+    /// A portrait poster (movies).
+    pub has_poster: bool,
+    /// A landscape picture: the backdrop (movies) or the episode's still.
+    pub has_backdrop: bool,
+    /// Chosen by hand ("Fix match"), so automatic matching leaves it alone.
+    #[serde(default)]
+    pub locked: bool,
+    /// Main cast, in billing order (movies).
+    #[serde(default)]
+    pub cast: Vec<CastMember>,
+    #[serde(default)]
+    pub directors: Vec<String>,
+    /// The series a movie belongs to ("The Lord of the Rings Collection").
+    #[serde(default)]
+    pub collection: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub collection_id: Option<i64>,
+    /// TMDB ids of movies TMDB recommends or finds similar; used to pick
+    /// "More like this" from the library.
+    #[serde(default)]
+    #[ts(skip)]
+    pub related: Vec<i64>,
+    /// What these details include; older ones are fetched again.
+    #[serde(default)]
+    #[ts(skip)]
+    pub version: u32,
+}
+
+/// An actor and their role.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, Default, PartialEq)]
+#[ts(export)]
+pub struct CastMember {
+    pub name: String,
+    pub character: Option<String>,
+    /// TMDB picture file (`/abc.jpg`): `/api/tmdb/w185/abc.jpg` on our server.
+    pub photo: Option<String>,
+}
+
+/// Details of a group of items: a show (TMDB), an album (MusicBrainz) or an
+/// audiobook (Open Library). Pictures: `/api/groups/{id}/poster` (poster or
+/// cover) and `/backdrop` (shows).
+#[derive(Debug, Clone, Serialize, Deserialize, TS, Default, PartialEq)]
+#[ts(export)]
+pub struct GroupMeta {
+    /// Reelhouse's id for the group (library + name from the files).
+    #[ts(type = "number")]
+    pub id: i64,
+    /// The source's id: TMDB show id, MusicBrainz release group, Open
+    /// Library work (`/works/OL…W`).
+    pub source_id: String,
+    pub title: Option<String>,
+    /// Albums: artist; books: author (as the source names them).
+    pub creator: Option<String>,
+    pub year: Option<i32>,
+    pub overview: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    pub rating: Option<f32>,
+    /// Poster (shows) or cover (albums, books).
+    pub has_poster: bool,
+    pub has_backdrop: bool,
+    #[serde(default)]
+    pub locked: bool,
+    /// Main cast (shows).
+    #[serde(default)]
+    pub cast: Vec<CastMember>,
+    /// Books: all authors (`creator` is the first).
+    #[serde(default)]
+    pub authors: Vec<String>,
+    /// Audiobooks: who reads it.
+    #[serde(default)]
+    pub narrators: Vec<String>,
+    /// Books: the series and the book's place in it ("1", "2.5").
+    #[serde(default)]
+    pub series: Option<String>,
+    #[serde(default)]
+    pub series_position: Option<String>,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    /// Audiobooks: length according to the store.
+    #[serde(default)]
+    pub runtime_mins: Option<u32>,
+    /// What these details include; older ones are fetched again.
+    #[serde(default)]
+    #[ts(skip)]
+    pub version: u32,
+}
+
+/// A search result offered by "Fix match".
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]
+#[ts(export)]
+pub struct MatchCandidate {
+    /// The source's id (see [`GroupMeta::source_id`]; TMDB ids as text).
+    pub id: String,
+    pub title: String,
+    /// Artist or author.
+    pub creator: Option<String>,
+    pub year: Option<i32>,
+    pub overview: Option<String>,
+    /// Small picture on the source's image server (loaded by the browser).
+    pub poster_url: Option<String>,
+    /// Where it comes from, when a search covers several sources
+    /// ("Audible", "Open Library").
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// `POST /api/items/{id}/match`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MatchRequest {
+    pub id: String,
 }
 
 /// What the client's player can decode natively. The UI fills this in with
@@ -440,6 +581,17 @@ pub struct ServerStatus {
     pub hw: HwAccelInfo,
     pub default_optimize_profile: OptimizeProfile,
     pub data_dir: String,
+    /// Details and pictures are looked up online (default on).
+    pub online_metadata: bool,
+    /// A TMDB key is set (in settings or `REELHOUSE_TMDB_KEY`), so movies
+    /// and shows are looked up. The key itself is never sent to clients.
+    pub tmdb: bool,
+    /// The key comes from `REELHOUSE_TMDB_KEY` (can't be changed in settings).
+    pub tmdb_from_env: bool,
+    /// Audible store audiobooks are looked up in.
+    pub audible_store: String,
+    /// The stores there are: `(code, name)`.
+    pub audible_stores: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -476,6 +628,19 @@ pub struct FsListing {
 pub struct SettingsUpdate {
     pub name: Option<String>,
     pub default_optimize_profile: Option<OptimizeProfile>,
+    /// TMDB API key or read access token; `""` removes it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub tmdb_api_key: Option<String>,
+    /// Look up details and pictures online (TMDB, MusicBrainz, Audible, Open
+    /// Library).
+    #[serde(default)]
+    #[ts(optional)]
+    pub online_metadata: Option<bool>,
+    /// Audible store for audiobooks: `us`, `uk`, `de`, ...
+    #[serde(default)]
+    #[ts(optional)]
+    pub audible_store: Option<String>,
 }
 
 /// A server release newer than the running one, from the update manifest at

@@ -121,14 +121,65 @@ pub fn hdr_thumbnail_path(thumbs_dir: &Path, item_id: i64) -> PathBuf {
     thumbs_dir.join(format!("{item_id}.hdr.avif"))
 }
 
+/// Videos also get a portrait (2:3) thumbnail, cropped around the frame's
+/// subject, for poster cards until there's a real poster.
+pub fn portrait_thumbnail_path(thumbs_dir: &Path, item_id: i64) -> PathBuf {
+    thumbs_dir.join(format!("{item_id}.portrait.jpg"))
+}
+
+/// The large frame the portrait is cut from (removed afterwards).
+fn large_frame_path(thumbs_dir: &Path, item_id: i64) -> PathBuf {
+    thumbs_dir.join(format!("{item_id}.frame.jpg"))
+}
+
+/// Pictures from TMDB: `poster` (portrait) or `backdrop` (landscape; an
+/// episode's still).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Artwork {
+    Poster,
+    Backdrop,
+}
+
+impl Artwork {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Poster => "poster",
+            Self::Backdrop => "backdrop",
+        }
+    }
+}
+
+/// A movie's or episode's picture from TMDB.
+pub fn artwork_path(thumbs_dir: &Path, item_id: i64, art: Artwork) -> PathBuf {
+    thumbs_dir.join(format!("{item_id}.{}.jpg", art.name()))
+}
+
+/// A show's, album's or book's picture (`id`: the group's id).
+pub fn group_artwork_path(thumbs_dir: &Path, group_id: i64, art: Artwork) -> PathBuf {
+    thumbs_dir
+        .join("groups")
+        .join(format!("{group_id}.{}.jpg", art.name()))
+}
+
+/// Every picture of an item: thumbnails and artwork.
 pub async fn remove_thumbnails(thumbs_dir: &Path, item_id: i64) {
     let _ = tokio::fs::remove_file(thumbnail_path(thumbs_dir, item_id)).await;
     let _ = tokio::fs::remove_file(hdr_thumbnail_path(thumbs_dir, item_id)).await;
+    let _ = tokio::fs::remove_file(portrait_thumbnail_path(thumbs_dir, item_id)).await;
+    for art in [Artwork::Poster, Artwork::Backdrop] {
+        let _ = tokio::fs::remove_file(artwork_path(thumbs_dir, item_id, art)).await;
+    }
 }
 
-/// A video's thumbnail. For HDR videos the JPEG is converted to SDR (when
-/// ffmpeg has the filters for it) and the frame is also kept HDR as an AVIF
-/// (when it has an AV1 encoder).
+pub async fn remove_group_artwork(thumbs_dir: &Path, group_id: i64) {
+    for art in [Artwork::Poster, Artwork::Backdrop] {
+        let _ = tokio::fs::remove_file(group_artwork_path(thumbs_dir, group_id, art)).await;
+    }
+}
+
+/// A video's thumbnails: the frame as a JPEG, a portrait crop of it, and for
+/// HDR videos an HDR AVIF. The JPEG of an HDR video is converted to SDR
+/// (when ffmpeg has the filters for it); the AVIF needs an AV1 encoder.
 pub async fn make_thumbnail(
     input: &Path,
     duration: Option<f64>,
@@ -141,23 +192,20 @@ pub async fn make_thumbnail(
     let tonemap = hdr && support.tonemap;
     let jpg = thumbnail_path(thumbs_dir, item_id);
     let avif = hdr_thumbnail_path(thumbs_dir, item_id);
-    // An older one would show another frame than the JPEG.
+    let large = large_frame_path(thumbs_dir, item_id);
+    // Older ones would show another frame than the new JPEG.
     let _ = tokio::fs::remove_file(&avif).await;
+    let _ = tokio::fs::remove_file(portrait_thumbnail_path(thumbs_dir, item_id)).await;
+    let mut made = false;
     if hdr && let Some(encoder) = support.avif_encoder {
         let hdr_thumb = media::ffmpeg::HdrThumbnail {
             output: &avif,
             encoder,
         };
-        match run_ffmpeg(media::ffmpeg::thumbnail_args(
-            input,
-            at,
-            &jpg,
-            tonemap,
-            Some(hdr_thumb),
-        ))
-        .await
-        {
-            Ok(()) => return Ok(()),
+        let args =
+            media::ffmpeg::thumbnail_args(input, at, &jpg, tonemap, Some(hdr_thumb), Some(&large));
+        match run_ffmpeg(args).await {
+            Ok(()) => made = true,
             Err(e) => {
                 tracing::debug!(
                     "HDR thumbnail for {}: {e:#}; making the SDR one only",
@@ -167,10 +215,26 @@ pub async fn make_thumbnail(
             }
         }
     }
-    run_ffmpeg(media::ffmpeg::thumbnail_args(
-        input, at, &jpg, tonemap, None,
-    ))
-    .await
+    if !made {
+        run_ffmpeg(media::ffmpeg::thumbnail_args(
+            input,
+            at,
+            &jpg,
+            tonemap,
+            None,
+            Some(&large),
+        ))
+        .await?;
+    }
+    let portrait = portrait_thumbnail_path(thumbs_dir, item_id);
+    let (src, dest) = (large.clone(), portrait.clone());
+    match tokio::task::spawn_blocking(move || crate::portrait::make_portrait(&src, &dest)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::debug!("portrait for {}: {e:#}", input.display()),
+        Err(e) => tracing::debug!("portrait for {}: {e}", input.display()),
+    }
+    let _ = tokio::fs::remove_file(&large).await;
+    Ok(())
 }
 
 async fn run_ffmpeg(args: Vec<String>) -> Result<()> {
@@ -188,50 +252,62 @@ async fn run_ffmpeg(args: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-/// HDR videos whose thumbnails were made before this ffmpeg could convert
-/// HDR (or by older versions, which didn't) look washed out: make them
-/// again. Once per library and set of ffmpeg capabilities; `skip` are items
-/// this scan has just made.
-async fn refresh_hdr_thumbnails(
+/// What thumbnails are made like now: bumped when that changes, so older
+/// ones are made again (1: portrait thumbnails, 2: portraits cropped by
+/// saliency).
+const THUMBNAILS_VERSION: u32 = 2;
+
+/// Make thumbnails again where older versions (or an older ffmpeg) made
+/// lesser ones: videos without a portrait thumbnail, and HDR videos (washed
+/// out before HDR conversion, no HDR version before AV1 encoding). Once per
+/// library, thumbnail version and set of ffmpeg capabilities; `skip` are
+/// items this scan has just made.
+async fn refresh_thumbnails(
     db: &Db,
     lib: &Library,
     thumbs_dir: &Path,
     skip: &HashSet<i64>,
 ) -> Result<()> {
     let support = media::thumbnail_support().await;
-    if !support.tonemap {
-        return Ok(()); // nothing better to make
-    }
-    let key = format!("hdr_thumbnails:{}", lib.id);
-    if db.setting(&key)?.as_deref() == Some(support.key().as_str()) {
+    let key = format!("thumbnails:{}", lib.id);
+    let wanted = format!("v{THUMBNAILS_VERSION};{}", support.key());
+    let stored = db.setting(&key)?;
+    if stored.as_deref() == Some(wanted.as_str()) {
         return Ok(());
     }
-    let hdr_items: Vec<MediaItem> = db
+    // A new thumbnail version: all of them. Only ffmpeg changed: the ones
+    // that depend on it.
+    let older = stored
+        .as_deref()
+        .and_then(|s| s.strip_prefix('v')?.split(';').next()?.parse::<u32>().ok())
+        .is_none_or(|v| v < THUMBNAILS_VERSION);
+    let hdr = |i: &MediaItem| {
+        i.info
+            .as_ref()
+            .and_then(|i| i.video.as_ref())
+            .is_some_and(|v| v.hdr)
+    };
+    let todo: Vec<MediaItem> = db
         .items(lib.id)?
         .into_iter()
-        .filter(|i| !skip.contains(&i.id))
-        .filter(|i| {
-            i.info
-                .as_ref()
-                .and_then(|i| i.video.as_ref())
-                .is_some_and(|v| v.hdr)
-        })
+        .filter(|i| !skip.contains(&i.id) && i.info.as_ref().is_some_and(|i| i.video.is_some()))
+        .filter(|i| older || hdr(i) || !portrait_thumbnail_path(thumbs_dir, i.id).exists())
         .collect();
-    if !hdr_items.is_empty() {
-        tracing::info!(library = %lib.name, "making {} HDR thumbnails again", hdr_items.len());
+    if !todo.is_empty() {
+        tracing::info!(library = %lib.name, "making {} thumbnails again", todo.len());
     }
-    for item in hdr_items {
+    for item in todo {
         let Some(files) = db.item_files(item.id)? else {
             continue;
         };
         let duration = item.info.as_ref().and_then(|i| i.duration_secs);
-        match make_thumbnail(&files.path, duration, true, thumbs_dir, item.id).await {
+        match make_thumbnail(&files.path, duration, hdr(&item), thumbs_dir, item.id).await {
             Ok(()) => db.set_thumbnail(item.id, true)?,
             // The previous thumbnail (if any) stays.
             Err(e) => tracing::debug!("thumbnail for {}: {e:#}", files.path.display()),
         }
     }
-    db.set_setting(&key, &support.key())?;
+    db.set_setting(&key, &wanted)?;
     Ok(())
 }
 
@@ -388,7 +464,7 @@ pub async fn scan_library(
         report.added_or_updated += 1;
     }
     if !music {
-        refresh_hdr_thumbnails(db, lib, thumbs_dir, &thumbnailed).await?;
+        refresh_thumbnails(db, lib, thumbs_dir, &thumbnailed).await?;
     }
     progress(1.0);
     Ok(report)

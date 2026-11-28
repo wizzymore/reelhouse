@@ -82,6 +82,26 @@ fn browser_default_track(info: &MediaInfo) -> u32 {
         .map_or(0, |a| a.index)
 }
 
+/// When the default audio track can't be played here, another one in the
+/// same language that can (most channels first): discs often carry Dolby
+/// TrueHD or DTS-HD alongside a Dolby Digital track. Playing that one beats
+/// converting the default.
+fn playable_alternative(info: &MediaInfo, caps: &ClientCaps) -> Option<u32> {
+    let default = info
+        .audio_tracks
+        .get(browser_default_track(info) as usize)?;
+    if has(&caps.audio_codecs, &default.codec) {
+        return None;
+    }
+    let lang = default.language.as_deref();
+    info.audio_tracks
+        .iter()
+        .filter(|a| a.index != default.index && has(&caps.audio_codecs, &a.codec))
+        .filter(|a| lang.is_none() || a.language.as_deref() == lang)
+        .max_by_key(|a| a.channels)
+        .map(|a| a.index)
+}
+
 pub fn decide(
     info: &MediaInfo,
     caps: &ClientCaps,
@@ -89,12 +109,39 @@ pub fn decide(
     force_transcode: bool,
     enc: &Encoders,
 ) -> Plan {
-    let audio_track = audio_track
-        .filter(|t| (*t as usize) < info.audio_tracks.len())
+    let chosen = audio_track.filter(|t| (*t as usize) < info.audio_tracks.len());
+    // Nobody picked a track: prefer one this device plays as it is.
+    let alternative = chosen
+        .is_none()
+        .then(|| playable_alternative(info, caps))
+        .flatten();
+    let audio_track = chosen
+        .or(alternative)
         .unwrap_or_else(|| browser_default_track(info));
     if info.video.is_none() {
         return decide_audio(info, caps, audio_track, force_transcode);
     }
+    let mut plan = decide_video(info, caps, audio_track, force_transcode, enc);
+    if let Some(alt) = alternative
+        && plan.audio == Some(StreamAction::Copy)
+    {
+        let default = &info.audio_tracks[browser_default_track(info) as usize];
+        let used = &info.audio_tracks[alt as usize];
+        plan.reason = format!(
+            "{} audio not playable; using the {} {}ch track instead (no conversion)",
+            default.codec, used.codec, used.channels
+        );
+    }
+    plan
+}
+
+fn decide_video(
+    info: &MediaInfo,
+    caps: &ClientCaps,
+    audio_track: u32,
+    force_transcode: bool,
+    enc: &Encoders,
+) -> Plan {
     let src_audio = info.audio_tracks.get(audio_track as usize);
     let src_a = src_audio.map(|a| a.codec.as_str());
     let video = info.video.clone().unwrap_or_default();
@@ -569,6 +616,44 @@ mod tests {
         });
         let p = decide(&i, &chrome(), Some(1), false, &encoders());
         assert_eq!((p.mode, p.audio_track), (PlaybackMode::Remux, 1));
+    }
+
+    /// A disc rip: TrueHD 7.1 (default), AC3 5.1, a French AC3 commentary.
+    fn disc_rip() -> MediaInfo {
+        let mut i = info("mkv", "hevc", "truehd");
+        i.audio_tracks[0].channels = 8;
+        i.audio_tracks[0].language = Some("eng".into());
+        for (index, lang, ch) in [(1, "eng", 6), (2, "fre", 6), (3, "eng", 2)] {
+            i.audio_tracks.push(AudioTrack {
+                index,
+                codec: "ac3".into(),
+                channels: ch,
+                language: Some(lang.into()),
+                title: None,
+                default: false,
+            });
+        }
+        i
+    }
+
+    #[test]
+    fn unplayable_default_audio_uses_a_playable_track() {
+        // Edge on Windows plays AC3: the English 5.1 AC3 track, copied.
+        let mut edge = chrome();
+        edge.audio_codecs.push("ac3".into());
+        let p = decide(&disc_rip(), &edge, None, false, &encoders());
+        assert_eq!(p.audio_track, 1, "same language, most channels");
+        assert_eq!(p.audio, Some(StreamAction::Copy));
+        assert_eq!(p.mode, PlaybackMode::Remux);
+        assert!(p.reason.contains("using the ac3 6ch track"), "{}", p.reason);
+
+        // Chrome plays neither: the default is converted, as before.
+        let p = decide(&disc_rip(), &chrome(), None, false, &encoders());
+        assert_eq!((p.audio_track, p.mode), (0, PlaybackMode::AudioTranscode));
+
+        // A track picked by hand is kept, even if it needs converting.
+        let p = decide(&disc_rip(), &edge, Some(0), false, &encoders());
+        assert_eq!((p.audio_track, p.mode), (0, PlaybackMode::AudioTranscode));
     }
 
     #[test]

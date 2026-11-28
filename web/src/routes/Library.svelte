@@ -2,11 +2,12 @@
   import { api } from "../api/client";
   import type { MediaItem } from "../api/gen/MediaItem";
   import MediaCard from "../components/MediaCard.svelte";
-  import Thumb from "../components/Thumb.svelte";
+  import Poster from "../components/Poster.svelte";
+  import { itemTitle, showTitle } from "../meta";
   import MediaGrid from "../components/MediaGrid.svelte";
   import Albums from "../components/Albums.svelte";
   import { Badge, Input, Select } from "../lib/ui";
-  import { href } from "../router.svelte";
+  import { href, morphKey } from "../router.svelte";
   import { live } from "../store.svelte";
 
   let { id }: { id: number } = $props();
@@ -31,11 +32,15 @@
     const list = items.filter(
       (i) =>
         !f ||
-        [i.title, i.show_title, i.artist, i.album, i.album_artist].some((s) => s?.toLowerCase().includes(f)),
+        [i.title, i.meta?.title, i.show_title, i.group?.title, i.artist, i.album, i.album_artist].some((s) =>
+          s?.toLowerCase().includes(f),
+        ),
     );
     if (lib?.kind === "music" || lib?.kind === "audiobooks") return list; // grouped by <Albums>
     if (sort === "added") return [...list].sort((a, b) => b.added_at - a.added_at);
-    if (sort === "year") return [...list].sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
+    if (sort === "year") return [...list].sort((a, b) => (b.meta?.year ?? b.year ?? 0) - (a.meta?.year ?? a.year ?? 0));
+    // Official titles once looked up; episodes stay in the server's order.
+    if (lib?.kind === "movies") return [...list].sort((a, b) => itemTitle(a).localeCompare(itemTitle(b)));
     return list;
   });
 
@@ -51,13 +56,14 @@
         name,
         episodes,
         seasons: new Set(episodes.map((e) => e.season)).size,
-        cover: episodes.find((e) => e.has_thumbnail) ?? episodes[0],
+        // The show's poster once looked up (every episode has it), else a frame.
+        cover: episodes.find((e) => e.group?.has_poster) ?? episodes.find((e) => e.has_thumbnail) ?? episodes[0],
         unwatched: episodes.filter((e) => !e.progress?.watched).length,
       }))
       .sort((a, b) =>
         sort === "added"
           ? Math.max(...b.episodes.map((e) => e.added_at)) - Math.max(...a.episodes.map((e) => e.added_at))
-          : a.name.localeCompare(b.name),
+          : showTitle(a.cover).localeCompare(showTitle(b.cover)),
       );
   });
 </script>
@@ -82,29 +88,39 @@
   </Select>
 </div>
 
+{#if loaded}<span data-ready hidden></span>{/if}
 {#if loaded && items.length === 0}
   <p class="text-muted">Nothing here yet. If a scan is running, items will appear as they are found.</p>
 {:else if lib?.kind === "music" || lib?.kind === "audiobooks"}
   <Albums tracks={visible} {sort} books={lib.kind === "audiobooks"} />
 {:else if lib?.kind === "shows"}
-  <MediaGrid>
+  <MediaGrid posters>
     {#each shows as s (s.name)}
-      <a class="group" href={href({ name: "show", library: id, show: s.name })}>
-        <div class="relative aspect-video overflow-hidden rounded-[10px] border border-line bg-surface-3 group-hover:border-accent">
-          {#if s.cover?.has_thumbnail}
-            <Thumb item={s.cover} class="block size-full object-cover" loading="lazy" />
+      {@const morph = morphKey({ name: "show", library: id, show: s.name })}
+      <a class="group min-w-0" data-morph-card href={href({ name: "show", library: id, show: s.name })}>
+        <div
+          class="relative aspect-[2/3] overflow-hidden rounded-[10px] border border-line bg-surface-3 transition group-hover:-translate-y-0.5 group-hover:border-accent"
+          data-morph={s.cover?.group?.has_poster ? "poster" : undefined}
+          data-morph-id={morph}
+        >
+          {#if s.cover}
+            <Poster item={s.cover} loading="lazy" />
           {/if}
           {#if s.unwatched}
             <Badge variant="accent" class="absolute top-2 right-2 text-xs">{s.unwatched}</Badge>
           {/if}
         </div>
-        <div class="mt-2 font-semibold">{s.name}</div>
+        <div class="mt-2 truncate font-semibold">
+          <span class="inline-block max-w-full truncate align-top" data-morph="title" data-morph-id={morph}
+            >{s.cover ? showTitle(s.cover) : s.name}</span
+          >
+        </div>
         <div class="text-sm text-muted">{s.seasons} season{s.seasons > 1 ? "s" : ""} · {s.episodes.length} episodes</div>
       </a>
     {/each}
   </MediaGrid>
 {:else}
-  <MediaGrid>
+  <MediaGrid posters>
     {#each visible as item (item.id)}
       <MediaCard {item} />
     {/each}

@@ -180,11 +180,35 @@ async fn run_scan(state: &AppState, job_id: i64, library_id: i64) {
     };
     match library::scan_library(&state.db, &lib, &state.thumbs_dir, progress).await {
         Ok(r) => {
-            let msg = format!(
+            let mut msg = format!(
                 "{} new/updated, {} removed, {} unchanged, {} failed",
                 r.added_or_updated, r.removed, r.unchanged, r.failed
             );
             tracing::info!(library = %lib.name, "scan done: {msg}");
+            // Show the files now; details and pictures follow.
+            state.emit(ServerEvent::LibraryChanged { library_id });
+            let lookup_progress = |p: f32| {
+                publish(
+                    state,
+                    state.db.update_job(
+                        job_id,
+                        JobStatus::Running,
+                        p,
+                        Some("Looking up details and pictures…"),
+                    ),
+                );
+            };
+            match crate::metadata::refresh_library(state, library_id, lookup_progress).await {
+                Ok(0) => {}
+                Ok(n) => {
+                    tracing::info!(library = %lib.name, "looked up {n} online");
+                    msg.push_str(&format!(", {n} looked up online"));
+                }
+                Err(e) => {
+                    tracing::warn!(library = %lib.name, "online lookup stopped: {e:#}");
+                    msg.push_str(&format!("; online lookup stopped: {e:#}"));
+                }
+            }
             publish(
                 state,
                 state

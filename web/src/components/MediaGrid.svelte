@@ -1,14 +1,18 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
 
-  /** `grid`: wrapping grid of cards. `shelf`: one horizontally scrolling row. */
-  let { layout = "grid", children }: { layout?: "grid" | "shelf"; children: Snippet } = $props();
+  /**
+   * Wrapping grid of cards (rows that scroll sideways are `Shelf`).
+   * `posters`: narrower columns, for tall poster cards (movies, shows).
+   */
+  let { posters = false, children }: { posters?: boolean; children: Snippet } = $props();
 </script>
 
 <div
-  class={layout === "shelf"
-    ? "grid auto-cols-[240px] grid-flow-col gap-4 overflow-x-auto pb-2"
-    : "grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-x-4 gap-y-[18px]"}
+  class={[
+    "grid gap-x-4 gap-y-[18px]",
+    posters ? "grid-cols-[repeat(auto-fill,minmax(160px,1fr))]" : "grid-cols-[repeat(auto-fill,minmax(220px,1fr))]",
+  ]}
 >
   {@render children()}
 </div>

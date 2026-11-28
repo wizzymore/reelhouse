@@ -3,6 +3,7 @@
 pub mod db;
 pub mod migrations;
 pub mod names;
+pub mod portrait;
 pub mod scan;
 
 pub use db::Db;

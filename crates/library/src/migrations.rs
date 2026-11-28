@@ -32,7 +32,6 @@ pub(crate) struct Migration {
 }
 
 pub(crate) enum Step {
-    #[allow(dead_code, reason = "for future migrations; the baseline needs code")]
     Sql(&'static str),
     Code(fn(&Connection) -> Result<()>),
 }
@@ -47,7 +46,39 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "Windows paths without the \\\\?\\ prefix",
         step: Step::Code(plain_windows_paths),
     },
+    Migration {
+        name: "online metadata (TMDB, MusicBrainz, Open Library)",
+        step: Step::Sql(METADATA),
+    },
 ];
+
+/// Version 3: details and pictures looked up online (TMDB, MusicBrainz, Open
+/// Library). `data` is the JSON of `ItemMeta` / `GroupMeta`, so new fields
+/// need no migration. `status`: `matched`, or `not_found` (retried after a
+/// while, or when what is searched for changes).
+const METADATA: &str = r#"
+CREATE TABLE item_meta (
+    item_id    INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    status     TEXT NOT NULL,
+    -- What was searched for: a renamed file is matched again.
+    query      TEXT NOT NULL,
+    data       TEXT,
+    fetched_at INTEGER NOT NULL
+);
+
+-- Shows (kind 'show', name = show title) and albums / books (kind 'album',
+-- name = album artist, U+001F, album), as named by their files.
+CREATE TABLE group_meta (
+    id         INTEGER PRIMARY KEY,
+    library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    status     TEXT NOT NULL,
+    data       TEXT,
+    fetched_at INTEGER NOT NULL,
+    UNIQUE (library_id, kind, name)
+);
+"#;
 
 /// The schema version this build writes.
 pub fn latest() -> u32 {
@@ -339,6 +370,8 @@ mod tests {
         assert_eq!(
             tables(&conn),
             [
+                "group_meta",
+                "item_meta",
                 "items",
                 "jobs",
                 "libraries",
@@ -456,6 +489,37 @@ mod tests {
             )
             .unwrap();
         assert_eq!((path.as_str(), pos), (r"F:\Movies\A.mkv", 42.0));
+    }
+
+    #[test]
+    fn adds_metadata_tables_to_a_version_2_database() {
+        let mut conn = memory();
+        run_migrations(&mut conn, &MIGRATIONS[..2], None).unwrap();
+        conn.execute_batch(
+            "INSERT INTO libraries VALUES (1, 'Movies', '/m', 'movies');
+             INSERT INTO items (id, library_id, path, kind, title, size, mtime, added_at)
+                 VALUES (1, 1, '/m/A.mkv', 'movie', 'A', 1, 2, 3);",
+        )
+        .unwrap();
+
+        run(&mut conn, None).unwrap();
+
+        conn.execute_batch(
+            "INSERT INTO item_meta VALUES (1, 'matched', 'A', '{}', 5);
+             INSERT INTO group_meta (library_id, kind, name, status, fetched_at) VALUES (1, 'show', 'S', 'not_found', 5);",
+        )
+        .unwrap();
+        // Rows go with their item / library.
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        conn.execute("DELETE FROM libraries", []).unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM item_meta) + (SELECT COUNT(*) FROM group_meta)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0);
     }
 
     #[test]

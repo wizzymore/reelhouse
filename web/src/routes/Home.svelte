@@ -2,7 +2,7 @@
   import { api } from "../api/client";
   import type { HomeResponse } from "../api/gen/HomeResponse";
   import MediaCard from "../components/MediaCard.svelte";
-  import MediaGrid from "../components/MediaGrid.svelte";
+  import Shelf from "../components/Shelf.svelte";
   import { Button, Card } from "../lib/ui";
   import { href } from "../router.svelte";
   import { live } from "../store.svelte";
@@ -19,6 +19,7 @@
 {#if error}
   <p class="text-danger">{error}</p>
 {:else if data}
+  <span data-ready hidden></span>
   <div class="space-y-8">
     {#if live.libraries.length === 0}
       <Card class="grid max-w-[520px] justify-items-start gap-2">
@@ -29,26 +30,20 @@
     {/if}
 
     {#if data.continue_watching.length}
-      <section>
-        <h2>Continue</h2>
-        <MediaGrid layout="shelf">
-          {#each data.continue_watching as item (item.id)}
-            <!-- Audiobooks open their book page (Resume); videos play. -->
-            <MediaCard {item} link={item.kind === "track" ? undefined : href({ name: "play", id: item.id })} />
-          {/each}
-        </MediaGrid>
-      </section>
+      <Shelf title="Continue" posters>
+        {#each data.continue_watching as item (item.id)}
+          <!-- Audiobooks open their book page (Resume); videos play. -->
+          <MediaCard {item} link={item.kind === "track" ? undefined : href({ name: "play", id: item.id })} />
+        {/each}
+      </Shelf>
     {/if}
 
     {#if data.recently_added.length}
-      <section>
-        <h2>Recently added</h2>
-        <MediaGrid layout="shelf">
-          {#each data.recently_added as item (item.id)}
-            <MediaCard {item} />
-          {/each}
-        </MediaGrid>
-      </section>
+      <Shelf title="Recently added" posters>
+        {#each data.recently_added as item (item.id)}
+          <MediaCard {item} />
+        {/each}
+      </Shelf>
     {/if}
   </div>
 {/if}

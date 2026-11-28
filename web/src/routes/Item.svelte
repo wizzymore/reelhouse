@@ -1,12 +1,19 @@
 <script lang="ts">
-  import { api } from "../api/client";
+  import { api, artUrl } from "../api/client";
   import Thumb from "../components/Thumb.svelte";
+  import Poster from "../components/Poster.svelte";
+  import MatchDialog from "../components/MatchDialog.svelte";
+  import Cast from "../components/Cast.svelte";
+  import MediaCard from "../components/MediaCard.svelte";
+  import Shelf from "../components/Shelf.svelte";
+  import { backdropUrl, itemTitle, itemYear, rating, showTitle } from "../meta";
   import type { MediaItem } from "../api/gen/MediaItem";
   import type { OptimizeProfile } from "../api/gen/OptimizeProfile";
   import type { PlaybackDecision } from "../api/gen/PlaybackDecision";
   import { detectCaps } from "../caps";
   import { bytes, duration, episodeLabel, resolution, runtime } from "../format";
-  import { href } from "../router.svelte";
+  // Movies: poster, title and year move here from their card (router.svelte.ts).
+  import { href, morphKey } from "../router.svelte";
   import { Badge, Button, Card, DescriptionList, Select } from "../lib/ui";
   import { live } from "../store.svelte";
 
@@ -15,9 +22,15 @@
   let decision = $state<PlaybackDecision | null>(null);
   let error = $state("");
   let profile = $state<OptimizeProfile>("h264_aac");
+  let matching = $state(false);
+  let similar = $state<MediaItem[]>([]);
 
   $effect(() => {
     void live.version;
+    api.similar(id).then(
+      (s) => (similar = s),
+      () => (similar = []),
+    );
     api.item(id).then(async (i) => {
       item = i;
       // Show how *this* client would play it.
@@ -62,24 +75,69 @@
 
 {#if error}<p class="text-danger">{error}</p>{/if}
 {#if item}
-  <div class="grid items-start gap-8 min-[900px]:grid-cols-[minmax(260px,480px)_1fr]">
-    <div class="aspect-video overflow-hidden rounded-[10px] bg-surface-3">
-      {#if item.has_thumbnail}<Thumb {item} class="block size-full object-cover" />{/if}
+  <span data-ready hidden></span>
+  {@const backdrop = item.kind === "movie" ? backdropUrl(item) : null}
+  {@const still = item.kind === "episode" && item.meta?.has_backdrop ? artUrl(item.id, "backdrop") : null}
+  {@const morph = item.kind === "movie" ? morphKey({ name: "item", id: item.id }) : null}
+  <div
+    class={[
+      "relative isolate grid items-start gap-8",
+      item.kind === "movie" ? "min-[900px]:grid-cols-[minmax(200px,300px)_1fr]" : "min-[900px]:grid-cols-[minmax(260px,480px)_1fr]",
+    ]}
+  >
+    {#if backdrop}
+      <!-- The movie's backdrop, faded behind the header (to the page edges). -->
+      <div class="pointer-events-none absolute -inset-x-8 -top-6 -z-10 h-[460px] overflow-hidden">
+        <img class="size-full object-cover opacity-25" src={backdrop} alt="" />
+        <div class="absolute inset-0 bg-gradient-to-b from-transparent to-surface"></div>
+      </div>
+    {/if}
+    <div
+      class={["overflow-hidden rounded-[10px] bg-surface-3", item.kind === "movie" ? "aspect-[2/3]" : "aspect-video"]}
+      data-morph={morph ? "poster" : undefined}
+      data-morph-id={morph}
+    >
+      {#if item.kind === "movie"}
+        <Poster {item} />
+      {:else if still}
+        <img class="block size-full object-cover" src={still} alt="" />
+      {:else if item.has_thumbnail}
+        <Thumb {item} class="block size-full object-cover" />
+      {/if}
     </div>
     <div class="grid min-w-0 gap-3.5">
       {#if item.kind === "episode" && item.show_title}
         <a class="text-muted hover:text-fg" href={href({ name: "show", library: item.library_id, show: item.show_title })}>
-          {item.show_title} · {episodeLabel(item)}
+          {showTitle(item)} · {episodeLabel(item)}
         </a>
       {/if}
-      <h1 class="m-0">{item.title}</h1>
+      <h1 class="m-0">
+        <span class="inline-block" data-morph={morph ? "title" : undefined} data-morph-id={morph}>{itemTitle(item)}</span>
+      </h1>
+      {#if item.meta?.tagline}<p class="m-0 text-muted italic">{item.meta.tagline}</p>{/if}
       <div class="flex flex-wrap items-center gap-2.5 text-muted">
-        {#if item.year}<span>{item.year}</span>{/if}
-        <span>{runtime(item.info?.duration_secs)}</span>
+        <span class="inline-flex gap-2.5" data-morph={morph ? "meta" : undefined} data-morph-id={morph}>
+          {#if itemYear(item)}<span>{itemYear(item)}</span>{/if}
+          <span>{runtime(item.info?.duration_secs)}</span>
+        </span>
+        {#if item.meta?.rating}<span title="TMDB user score">★ {rating(item.meta.rating)}</span>{/if}
         {#if resolution(item)}<Badge>{resolution(item)}</Badge>{/if}
         {#if item.info?.video?.hdr}<Badge>HDR</Badge>{/if}
         {#if item.progress?.watched}<Badge>Watched</Badge>{/if}
       </div>
+      {#if item.meta?.genres.length}
+        <div class="flex flex-wrap gap-1.5">
+          {#each item.meta.genres as g (g)}<Badge>{g}</Badge>{/each}
+        </div>
+      {/if}
+      {#if item.meta?.overview}<p class="m-0 max-w-[70ch] leading-relaxed">{item.meta.overview}</p>{/if}
+      {#if item.meta?.directors.length || item.meta?.collection}
+        <div class="text-sm text-muted">
+          {#if item.meta.directors.length}Directed by <span class="text-fg">{item.meta.directors.join(", ")}</span>{/if}
+          {#if item.meta.directors.length && item.meta.collection}{" · "}{/if}
+          {#if item.meta.collection}{item.meta.collection}{/if}
+        </div>
+      {/if}
 
       <div class="my-1.5 flex flex-wrap items-center gap-2.5">
         {#if resumeAt}
@@ -91,7 +149,11 @@
         <Button onclick={() => setWatched(!item?.progress?.watched)}>
           {item.progress?.watched ? "Mark unwatched" : "Mark watched"}
         </Button>
+        <Button variant="ghost" onclick={() => (matching = true)}>
+          {item.kind === "episode" ? "Fix show match" : "Fix match"}
+        </Button>
       </div>
+      <MatchDialog {item} bind:open={matching} />
 
       {#if decision}
         <p class="text-sm text-muted">
@@ -159,5 +221,14 @@
         {/if}
       </Card>
     </div>
+  </div>
+
+  <div class="mt-10 space-y-8">
+    <Cast cast={item.meta?.cast ?? []} />
+    {#if similar.length}
+      <Shelf title="More like this" posters>
+        {#each similar as s (s.id)}<MediaCard item={s} />{/each}
+      </Shelf>
+    {/if}
   </div>
 {/if}
