@@ -1,6 +1,6 @@
 // Updates for the desktop app (Tauri updater, signed packages from
 // releases.eptic.ro) and for the server (it checks daily; installing happens
-// on the server machine). Nothing installs without a click.
+// from any device on the local network). Nothing installs without a click.
 
 import { api } from "./api/client";
 import type { UpdateStatus } from "./api/gen/UpdateStatus";
@@ -83,7 +83,7 @@ export async function refreshServerUpdate(checkNow = false) {
   }
 }
 
-/** Only accepted from the server machine itself (the server says so otherwise). */
+/** Accepted from the local network only (the server says so otherwise). */
 export async function installServerUpdate() {
   updates.serverInstalling = true;
   updates.serverError = "";

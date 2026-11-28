@@ -121,16 +121,35 @@ async fn update_check() -> ApiResult<Json<UpdateStatus>> {
     Ok(Json(crate::update::status()))
 }
 
-/// Install the available update and restart. Only from the server machine:
-/// the person sitting there decides when the server restarts.
+/// This machine or the local network: loopback, private IPv4 (10/8,
+/// 172.16/12, 192.168/16), link-local, IPv6 unique-local (fc00::/7) and
+/// link-local (fe80::/10), also as IPv4-mapped IPv6. Not public addresses,
+/// i.e. not someone reaching a forwarded port from the internet.
+fn is_local_network(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_local_network(IpAddr::V4(v4));
+            }
+            v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+        }
+    }
+}
+
+/// Install the available update and restart. Accepted from the local
+/// network, not only the server machine: there are no accounts, but the
+/// worst anyone can do is install the latest official release (fixed
+/// source, SHA-256 checked, newer versions only), which restarts the server.
 async fn update_install(
     State(s): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> ApiResult<StatusCode> {
-    if !peer.ip().is_loopback() {
+    if !is_local_network(peer.ip()) {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            "updates can only be installed from the server machine (tray menu or `reelhouse-server update`)".into(),
+            "updates can only be installed from the local network".into(),
         ));
     }
     if !crate::update::enabled() {
@@ -449,5 +468,35 @@ async fn cancel_job(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult
         Ok(StatusCode::ACCEPTED)
     } else {
         Err(ApiError::not_found("running job"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local_network;
+
+    #[test]
+    fn local_network_addresses() {
+        for ip in [
+            "127.0.0.1",
+            "192.168.1.128",
+            "10.0.0.5",
+            "172.20.1.1",
+            "169.254.3.4",
+            "::1",
+            "fe80::18f8:9916:5c1e:3b7",
+            "fd12:3456::1",
+            "::ffff:192.168.1.7",
+        ] {
+            assert!(is_local_network(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "2a02:2f01:7211:dd00:181f:5f34:2839:7e91",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!is_local_network(ip.parse().unwrap()), "{ip}");
+        }
     }
 }

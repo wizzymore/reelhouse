@@ -1,6 +1,6 @@
 //! Self-update. The server checks releases.eptic.ro once a day; when a newer
 //! release exists the tray shows "Install Update…" and the web UI says so.
-//! Nothing is installed until asked (tray, web UI on the server machine, or
+//! Nothing is installed until asked (tray, web UI from the local network, or
 //! `reelhouse-server update`).
 //!
 //! Installing: download the package for this platform and install type
@@ -328,7 +328,11 @@ async fn install_inner(update: &ServerUpdate, data_dir: &Path) -> Result<()> {
 #[cfg(windows)]
 fn set_installed_version(version: &str) {
     const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{5CFC9385-8070-4C82-8777-B56164132FC2}_is1";
-    if let Ok(key) = windows_registry::CURRENT_USER.options().read().write().open(KEY)
+    if let Ok(key) = windows_registry::CURRENT_USER
+        .options()
+        .read()
+        .write()
+        .open(KEY)
         && let Err(e) = key.set_string("DisplayVersion", version)
     {
         tracing::warn!("could not update the installed version: {e}");

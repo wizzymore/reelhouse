@@ -115,7 +115,7 @@ serves the latest _published_ GitHub release of this repo). Nothing installs wit
 - **Server**: checks once a day. When there's a newer release, the tray shows **Install Update vX…**, the web UI's
   Settings shows it, and `reelhouse-server update` installs it (`--check` only checks). It downloads the package
   for its platform and install type (the `.app`, or the folder with the binary), verifies its SHA-256, swaps it in
-  and restarts. Installing is only accepted from the server machine. Development builds (run from a cargo
+  and restarts. Installing is accepted from the local network (not from public addresses). Development builds (run from a cargo
   `target/` folder) never update; `REELHOUSE_DISABLE_UPDATES=1` turns it off, `REELHOUSE_UPDATE_URL` points it
   elsewhere.
 - **Desktop app**: Tauri's updater with signed packages. Settings shows **Install & restart** when there's a
