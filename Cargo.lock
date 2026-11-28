@@ -2520,6 +2520,7 @@ dependencies = [
  "notify",
  "objc2-foundation",
  "open",
+ "png",
  "reqwest",
  "rustls",
  "serde",
@@ -2537,6 +2538,7 @@ dependencies = [
  "tray-icon",
  "uuid",
  "windows-registry",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -58,9 +58,9 @@ impl Tray {
             .with_menu(Box::new(menu));
         // macOS tints a template icon to match light/dark menu bars.
         #[cfg(target_os = "macos")]
-        let builder = builder.with_icon_templated(icon(true));
+        let builder = builder.with_icon_templated(icon()?);
         #[cfg(not(target_os = "macos"))]
-        let builder = builder.with_icon(icon(false));
+        let builder = builder.with_icon(icon()?);
         let icon = builder.build()?;
         Ok(Self {
             _icon: icon,
@@ -240,48 +240,125 @@ pub fn run(
     Ok(())
 }
 
-/// The app icon (rounded square with a play triangle), drawn in code so no
-/// image decoder is needed. `template`: black on transparent with the
-/// triangle cut out (macOS tints it); otherwise amber with a dark triangle.
-fn icon(template: bool) -> Icon {
-    const N: u32 = 64;
-    let (bg, fg): ([u8; 4], [u8; 4]) = if template {
-        ([0, 0, 0, 255], [0, 0, 0, 0])
-    } else {
-        ([0xF2, 0xA9, 0x3B, 255], [0x1A, 0x13, 0x06, 255])
-    };
-    let inside_rounded = |x: f32, y: f32| {
-        let (lo, hi, r) = (4.0, N as f32 - 4.0, 14.0);
-        if x < lo || x >= hi || y < lo || y >= hi {
-            return false;
+/// Full-colour tray icons by pixel size, smallest first: the app icon
+/// (client/app-icon.png) rendered by scripts/tray-icons.py. Run that script
+/// again after changing the app icon.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const COLOUR: &[(u32, &[u8])] = &[
+    (
+        16,
+        include_bytes!("../../../client/src-tauri/icons/tray/tray-16.png"),
+    ),
+    (
+        20,
+        include_bytes!("../../../client/src-tauri/icons/tray/tray-20.png"),
+    ),
+    (
+        24,
+        include_bytes!("../../../client/src-tauri/icons/tray/tray-24.png"),
+    ),
+    (
+        28,
+        include_bytes!("../../../client/src-tauri/icons/tray/tray-28.png"),
+    ),
+    (
+        32,
+        include_bytes!("../../../client/src-tauri/icons/tray/tray-32.png"),
+    ),
+    (
+        36,
+        include_bytes!("../../../client/src-tauri/icons/tray/tray-36.png"),
+    ),
+    (
+        40,
+        include_bytes!("../../../client/src-tauri/icons/tray/tray-40.png"),
+    ),
+    (
+        48,
+        include_bytes!("../../../client/src-tauri/icons/tray/tray-48.png"),
+    ),
+    (
+        64,
+        include_bytes!("../../../client/src-tauri/icons/tray/tray-64.png"),
+    ),
+];
+
+/// macOS menu bar template (black, play triangle cut out; macOS tints it),
+/// 32x32 pixels drawn at 16x16 points.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const TEMPLATE: &[u8] = include_bytes!("../../../client/src-tauri/icons/tray/tray-template@2x.png");
+
+/// The tray icon for this platform.
+#[cfg(target_os = "macos")]
+fn icon() -> Result<Icon> {
+    let (rgba, w, h) = decode(TEMPLATE)?;
+    Ok(Icon::from_rgba_with_scale(rgba, w, h, 2.0)?)
+}
+
+/// Windows: the size the taskbar draws small icons at for the current display
+/// scaling (16 at 100%, 20 at 125%, 24 at 150%, ...), so Windows doesn't
+/// have to rescale it. Must be called once the process is DPI aware (inside
+/// the event loop).
+#[cfg(windows)]
+fn icon() -> Result<Icon> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+    let want = u32::try_from(unsafe { GetSystemMetrics(SM_CXSMICON) }).unwrap_or(16);
+    let (rgba, w, h) = decode(pick(want))?;
+    Ok(Icon::from_rgba(rgba, w, h)?)
+}
+
+/// Linux (StatusNotifierItem): the panel scales the icon to fit, so send the
+/// largest.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn icon() -> Result<Icon> {
+    let (rgba, w, h) = decode(COLOUR[COLOUR.len() - 1].1)?;
+    Ok(Icon::from_rgba(rgba, w, h)?)
+}
+
+/// The smallest colour icon at least `want` pixels wide, else the largest.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn pick(want: u32) -> &'static [u8] {
+    COLOUR
+        .iter()
+        .find(|(n, _)| *n >= want)
+        .unwrap_or(&COLOUR[COLOUR.len() - 1])
+        .1
+}
+
+/// Decode one of the bundled PNGs (8-bit RGBA) to `(rgba, width, height)`.
+fn decode(png_bytes: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes)).read_info()?;
+    let mut buf = vec![0; reader.output_buffer_size().unwrap_or(0)];
+    let frame = reader.next_frame(&mut buf)?;
+    anyhow::ensure!(
+        frame.color_type == png::ColorType::Rgba && frame.bit_depth == png::BitDepth::Eight,
+        "tray icon is not 8-bit RGBA"
+    );
+    buf.truncate(frame.buffer_size());
+    Ok((buf, frame.width, frame.height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_icons_decode_at_their_sizes() {
+        for (n, bytes) in COLOUR {
+            let (rgba, w, h) = decode(bytes).unwrap();
+            assert_eq!((w, h), (*n, *n));
+            assert_eq!(rgba.len(), (n * n * 4) as usize);
         }
-        let cx = x.clamp(lo + r, hi - r);
-        let cy = y.clamp(lo + r, hi - r);
-        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
-    };
-    // Play triangle.
-    let (a, b, c) = ((25.0, 18.0), (25.0, 46.0), (48.0, 32.0));
-    let side = |p: (f32, f32), q: (f32, f32), r: (f32, f32)| {
-        (p.0 - r.0) * (q.1 - r.1) - (q.0 - r.0) * (p.1 - r.1)
-    };
-    let inside_tri = |x: f32, y: f32| {
-        let p = (x, y);
-        let (d1, d2, d3) = (side(p, a, b), side(p, b, c), side(p, c, a));
-        !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
-    };
-    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let px = if !inside_rounded(fx, fy) {
-                [0, 0, 0, 0]
-            } else if inside_tri(fx, fy) {
-                fg
-            } else {
-                bg
-            };
-            rgba.extend_from_slice(&px);
-        }
+        let (_, w, h) = decode(TEMPLATE).unwrap();
+        assert_eq!((w, h), (32, 32));
     }
-    Icon::from_rgba(rgba, N, N).expect("valid icon")
+
+    #[test]
+    fn picks_the_nearest_size_up() {
+        let size = |want| decode(pick(want)).unwrap().1;
+        assert_eq!(size(16), 16);
+        assert_eq!(size(18), 20);
+        assert_eq!(size(30), 32);
+        assert_eq!(size(200), 64);
+    }
 }
