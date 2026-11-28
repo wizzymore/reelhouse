@@ -331,7 +331,7 @@ async fn create_library(
             path.display()
         )));
     }
-    l.path = path.canonicalize()?.display().to_string();
+    l.path = library::plain_path(&path.canonicalize()?.display().to_string());
     let id = s.db.create_library(&l)?;
     s.watcher.watch(id, std::path::Path::new(&l.path));
     jobs::enqueue_scan(&s, id)?;

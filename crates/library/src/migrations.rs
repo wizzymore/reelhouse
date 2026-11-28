@@ -38,10 +38,16 @@ pub(crate) enum Step {
 }
 
 /// Every schema change, oldest first. Version N = the first N applied.
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
-    name: "baseline schema",
-    step: Step::Code(baseline),
-}];
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        name: "baseline schema",
+        step: Step::Code(baseline),
+    },
+    Migration {
+        name: "Windows paths without the \\\\?\\ prefix",
+        step: Step::Code(plain_windows_paths),
+    },
+];
 
 /// The schema version this build writes.
 pub fn latest() -> u32 {
@@ -257,6 +263,31 @@ CREATE TABLE IF NOT EXISTS jobs (
     Ok(())
 }
 
+/// Version 2: libraries added on Windows were stored as `\\?\F:\Movies`
+/// (from `canonicalize()`), and their files under the same prefix. Store the
+/// plain form instead, for libraries and items alike, so they keep matching
+/// what the scanner finds (and progress stays with its file).
+fn plain_windows_paths(conn: &Connection) -> Result<()> {
+    for table in ["libraries", "items"] {
+        let rows: Vec<(i64, String)> = conn
+            .prepare(&format!(
+                r"SELECT id, path FROM {table} WHERE path LIKE '\\?\%'"
+            ))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut update = conn.prepare(&format!(
+            "UPDATE OR IGNORE {table} SET path = ?1 WHERE id = ?2"
+        ))?;
+        for (id, path) in rows {
+            let plain = crate::plain_path(&path);
+            if plain != path {
+                update.execute(rusqlite::params![plain, id])?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
     Ok(conn
         .prepare("SELECT name FROM pragma_table_info(?1)")?
@@ -390,6 +421,41 @@ mod tests {
             )
             .unwrap();
         assert_eq!(id, "abc");
+    }
+
+    #[test]
+    fn strips_the_windows_verbatim_prefix_from_stored_paths() {
+        let mut conn = memory();
+        // A version 1 database with a library added on Windows.
+        run_migrations(&mut conn, &MIGRATIONS[..1], None).unwrap();
+        conn.execute_batch(
+            r"INSERT INTO libraries VALUES (1, 'Movies', '\\?\F:\Movies', 'movies');
+              INSERT INTO libraries VALUES (2, 'Share', '\\?\UNC\nas\media', 'movies');
+              INSERT INTO libraries VALUES (3, 'Mac', '/Volumes/Media', 'movies');
+              INSERT INTO items (id, library_id, path, kind, title, size, mtime, added_at)
+                  VALUES (1, 1, '\\?\F:\Movies\A.mkv', 'movie', 'A', 1, 2, 3);
+              INSERT INTO progress VALUES (1, 42.0, 0, 5);",
+        )
+        .unwrap();
+
+        run(&mut conn, None).unwrap();
+
+        let paths: Vec<String> = conn
+            .prepare("SELECT path FROM libraries ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(paths, [r"F:\Movies", r"\\nas\media", "/Volumes/Media"]);
+        let (path, pos): (String, f64) = conn
+            .query_row(
+                "SELECT i.path, p.position FROM items i JOIN progress p ON p.item_id = i.id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((path.as_str(), pos), (r"F:\Movies\A.mkv", 42.0));
     }
 
     #[test]
