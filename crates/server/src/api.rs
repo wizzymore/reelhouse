@@ -69,6 +69,7 @@ pub fn router() -> Router<AppState> {
         .route("/libraries/{id}/items", get(library_items))
         .route("/items/{id}", get(item))
         .route("/items/{id}/thumbnail", get(stream::thumbnail))
+        .route("/items/{id}/thumbnail/hdr", get(stream::hdr_thumbnail))
         .route("/items/{id}/playback", post(stream::playback))
         .route("/items/{id}/file", get(stream::original_file))
         .route("/items/{id}/optimized/file", get(stream::optimized_file))
@@ -348,7 +349,7 @@ async fn delete_library(State(s): State<AppState>, Path(id): Path<i64>) -> ApiRe
     s.watcher.unwatch(std::path::Path::new(&lib.path));
     // Clean up generated files for its items before the rows cascade away.
     for item in s.db.items(id)? {
-        let _ = tokio::fs::remove_file(library::scan::thumbnail_path(&s.thumbs_dir, item.id)).await;
+        library::scan::remove_thumbnails(&s.thumbs_dir, item.id).await;
         if let Ok(Some(f)) = s.db.item_files(item.id)
             && let Some((p, _, _)) = f.optimized
         {

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, thumbUrl } from "../api/client";
+  import { api } from "../api/client";
+  import Thumb from "../components/Thumb.svelte";
   import type { MediaItem } from "../api/gen/MediaItem";
   import type { OptimizeProfile } from "../api/gen/OptimizeProfile";
   import type { PlaybackDecision } from "../api/gen/PlaybackDecision";
@@ -63,7 +64,7 @@
 {#if item}
   <div class="grid items-start gap-8 min-[900px]:grid-cols-[minmax(260px,480px)_1fr]">
     <div class="aspect-video overflow-hidden rounded-[10px] bg-surface-3">
-      {#if item.has_thumbnail}<img class="block size-full object-cover" src={thumbUrl(item.id)} alt="" />{/if}
+      {#if item.has_thumbnail}<Thumb {item} class="block size-full object-cover" />{/if}
     </div>
     <div class="grid min-w-0 gap-3.5">
       {#if item.kind === "episode" && item.show_title}

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, thumbUrl } from "../api/client";
+  import { api } from "../api/client";
+  import Thumb from "../components/Thumb.svelte";
   import type { MediaItem } from "../api/gen/MediaItem";
   import { href } from "../router.svelte";
   import { Button } from "../lib/ui";
@@ -51,7 +52,7 @@
               href={href({ name: "play", id: e.id })}
             >
               {#if e.has_thumbnail}
-                <img class="block size-full object-cover" src={thumbUrl(e.id)} alt="" loading="lazy" />
+                <Thumb item={e} class="block size-full object-cover" loading="lazy" />
               {/if}
               <span
                 class="absolute inset-0 grid place-content-center bg-black/45 text-2xl opacity-0 transition-opacity group-hover:opacity-100"

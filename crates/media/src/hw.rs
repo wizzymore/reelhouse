@@ -109,6 +109,66 @@ pub fn is_hw_encoder(enc: &str) -> bool {
         .any(|b| enc.ends_with(b))
 }
 
+/// What this machine's ffmpeg can do for HDR thumbnails.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThumbnailSupport {
+    /// HDR → SDR conversion (`zscale` and `tonemap` filters).
+    pub tonemap: bool,
+    /// AV1 encoder for HDR AVIF thumbnails, if there is one and the `avif`
+    /// muxer.
+    pub avif_encoder: Option<&'static str>,
+}
+
+impl ThumbnailSupport {
+    /// Short form, stored to notice when ffmpeg gains a capability.
+    pub fn key(&self) -> String {
+        format!(
+            "tonemap={};avif={}",
+            self.tonemap,
+            self.avif_encoder.unwrap_or("none")
+        )
+    }
+}
+
+/// Detected on first use, then remembered for the life of the process.
+pub async fn thumbnail_support() -> &'static ThumbnailSupport {
+    static SUPPORT: tokio::sync::OnceCell<ThumbnailSupport> = tokio::sync::OnceCell::const_new();
+    SUPPORT
+        .get_or_init(|| async {
+            let (filters, muxers, encoders) = tokio::join!(
+                list_names("-filters"),
+                list_names("-muxers"),
+                list_encoders()
+            );
+            let support = ThumbnailSupport {
+                tonemap: filters.contains("zscale") && filters.contains("tonemap"),
+                avif_encoder: ["libaom-av1", "libsvtav1"]
+                    .into_iter()
+                    .find(|e| encoders.contains(*e))
+                    .filter(|_| muxers.contains("avif")),
+            };
+            tracing::info!(?support, "HDR thumbnails");
+            support
+        })
+        .await
+}
+
+/// Second column of `ffmpeg -filters` / `-muxers`: the names (plus some
+/// legend words, which don't matter for lookups).
+async fn list_names(what: &str) -> BTreeSet<String> {
+    let Ok(out) = crate::command("ffmpeg")
+        .args(["-hide_banner", what])
+        .output()
+        .await
+    else {
+        return BTreeSet::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1).map(str::to_string))
+        .collect()
+}
+
 async fn list_encoders() -> BTreeSet<String> {
     let Ok(out) = crate::command("ffmpeg")
         .args(["-hide_banner", "-encoders"])
@@ -151,7 +211,11 @@ async fn test_encode(encoder: &str) -> bool {
 }
 
 pub async fn ffmpeg_version() -> Option<String> {
-    let out = crate::command("ffmpeg").arg("-version").output().await.ok()?;
+    let out = crate::command("ffmpeg")
+        .arg("-version")
+        .output()
+        .await
+        .ok()?;
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .next()

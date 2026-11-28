@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { api, thumbUrl } from "../api/client";
+  import { api } from "../api/client";
   import type { MediaItem } from "../api/gen/MediaItem";
   import MediaCard from "../components/MediaCard.svelte";
+  import Thumb from "../components/Thumb.svelte";
   import MediaGrid from "../components/MediaGrid.svelte";
   import Albums from "../components/Albums.svelte";
   import { Badge, Input, Select } from "../lib/ui";
@@ -91,7 +92,7 @@
       <a class="group" href={href({ name: "show", library: id, show: s.name })}>
         <div class="relative aspect-video overflow-hidden rounded-[10px] border border-line bg-surface-3 group-hover:border-accent">
           {#if s.cover?.has_thumbnail}
-            <img class="block size-full object-cover" src={thumbUrl(s.cover.id)} alt="" loading="lazy" />
+            <Thumb item={s.cover} class="block size-full object-cover" loading="lazy" />
           {/if}
           {#if s.unwatched}
             <Badge variant="accent" class="absolute top-2 right-2 text-xs">{s.unwatched}</Badge>

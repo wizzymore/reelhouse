@@ -38,6 +38,8 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 
 export const url = (path: string) => base() + path;
 export const thumbUrl = (id: number) => url(`/api/items/${id}/thumbnail`);
+/** HDR thumbnail (AVIF) of an HDR video; the JPEG when there is none. */
+export const hdrThumbUrl = (id: number) => url(`/api/items/${id}/thumbnail/hdr`);
 
 export const api = {
   status: () => req<ServerStatus>("GET", "/api/status"),

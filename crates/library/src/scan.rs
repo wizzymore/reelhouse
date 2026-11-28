@@ -1,11 +1,12 @@
 //! Walk a library folder, probe new or changed files, make thumbnails and
 //! drop items whose files are gone.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result};
-use api_types::{Library, LibraryKind, MediaKind};
+use api_types::{Library, LibraryKind, MediaItem, MediaKind};
 use futures::StreamExt;
 use walkdir::WalkDir;
 
@@ -110,14 +111,71 @@ pub fn suggest_kind(root: &Path) -> Option<LibraryKind> {
     }
 }
 
+/// The thumbnail (SDR JPEG) every item with a picture has.
 pub fn thumbnail_path(thumbs_dir: &Path, item_id: i64) -> PathBuf {
     thumbs_dir.join(format!("{item_id}.jpg"))
 }
 
-pub async fn make_thumbnail(input: &Path, duration: Option<f64>, output: &Path) -> Result<()> {
+/// HDR videos also get their thumbnail as an HDR AVIF, shown on HDR screens.
+pub fn hdr_thumbnail_path(thumbs_dir: &Path, item_id: i64) -> PathBuf {
+    thumbs_dir.join(format!("{item_id}.hdr.avif"))
+}
+
+pub async fn remove_thumbnails(thumbs_dir: &Path, item_id: i64) {
+    let _ = tokio::fs::remove_file(thumbnail_path(thumbs_dir, item_id)).await;
+    let _ = tokio::fs::remove_file(hdr_thumbnail_path(thumbs_dir, item_id)).await;
+}
+
+/// A video's thumbnail. For HDR videos the JPEG is converted to SDR (when
+/// ffmpeg has the filters for it) and the frame is also kept HDR as an AVIF
+/// (when it has an AV1 encoder).
+pub async fn make_thumbnail(
+    input: &Path,
+    duration: Option<f64>,
+    hdr: bool,
+    thumbs_dir: &Path,
+    item_id: i64,
+) -> Result<()> {
     let at = duration.map_or(10.0, |d| (d * 0.15).min(300.0));
+    let support = media::thumbnail_support().await;
+    let tonemap = hdr && support.tonemap;
+    let jpg = thumbnail_path(thumbs_dir, item_id);
+    let avif = hdr_thumbnail_path(thumbs_dir, item_id);
+    // An older one would show another frame than the JPEG.
+    let _ = tokio::fs::remove_file(&avif).await;
+    if hdr && let Some(encoder) = support.avif_encoder {
+        let hdr_thumb = media::ffmpeg::HdrThumbnail {
+            output: &avif,
+            encoder,
+        };
+        match run_ffmpeg(media::ffmpeg::thumbnail_args(
+            input,
+            at,
+            &jpg,
+            tonemap,
+            Some(hdr_thumb),
+        ))
+        .await
+        {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                tracing::debug!(
+                    "HDR thumbnail for {}: {e:#}; making the SDR one only",
+                    input.display()
+                );
+                let _ = tokio::fs::remove_file(&avif).await;
+            }
+        }
+    }
+    run_ffmpeg(media::ffmpeg::thumbnail_args(
+        input, at, &jpg, tonemap, None,
+    ))
+    .await
+}
+
+async fn run_ffmpeg(args: Vec<String>) -> Result<()> {
     let out = media::command("ffmpeg")
-        .args(media::ffmpeg::thumbnail_args(input, at, output))
+        .args(args)
         .kill_on_drop(true)
         .output()
         .await
@@ -127,6 +185,53 @@ pub async fn make_thumbnail(input: &Path, duration: Option<f64>, output: &Path) 
         "thumbnail failed: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
+    Ok(())
+}
+
+/// HDR videos whose thumbnails were made before this ffmpeg could convert
+/// HDR (or by older versions, which didn't) look washed out: make them
+/// again. Once per library and set of ffmpeg capabilities; `skip` are items
+/// this scan has just made.
+async fn refresh_hdr_thumbnails(
+    db: &Db,
+    lib: &Library,
+    thumbs_dir: &Path,
+    skip: &HashSet<i64>,
+) -> Result<()> {
+    let support = media::thumbnail_support().await;
+    if !support.tonemap {
+        return Ok(()); // nothing better to make
+    }
+    let key = format!("hdr_thumbnails:{}", lib.id);
+    if db.setting(&key)?.as_deref() == Some(support.key().as_str()) {
+        return Ok(());
+    }
+    let hdr_items: Vec<MediaItem> = db
+        .items(lib.id)?
+        .into_iter()
+        .filter(|i| !skip.contains(&i.id))
+        .filter(|i| {
+            i.info
+                .as_ref()
+                .and_then(|i| i.video.as_ref())
+                .is_some_and(|v| v.hdr)
+        })
+        .collect();
+    if !hdr_items.is_empty() {
+        tracing::info!(library = %lib.name, "making {} HDR thumbnails again", hdr_items.len());
+    }
+    for item in hdr_items {
+        let Some(files) = db.item_files(item.id)? else {
+            continue;
+        };
+        let duration = item.info.as_ref().and_then(|i| i.duration_secs);
+        match make_thumbnail(&files.path, duration, true, thumbs_dir, item.id).await {
+            Ok(()) => db.set_thumbnail(item.id, true)?,
+            // The previous thumbnail (if any) stays.
+            Err(e) => tracing::debug!("thumbnail for {}: {e:#}", files.path.display()),
+        }
+    }
+    db.set_setting(&key, &support.key())?;
     Ok(())
 }
 
@@ -163,13 +268,14 @@ pub async fn scan_library(
     // Whatever is left in `known` no longer exists on disk.
     let gone: Vec<i64> = known.values().map(|k| k.id).collect();
     for id in &gone {
-        let _ = tokio::fs::remove_file(thumbnail_path(thumbs_dir, *id)).await;
+        remove_thumbnails(thumbs_dir, *id).await;
     }
     db.delete_items(&gone)?;
     report.removed = gone.len();
 
     let total = todo.len().max(1);
     let mut done = 0usize;
+    let mut thumbnailed = HashSet::new();
     let mut results = futures::stream::iter(todo)
         .map(|f| async move {
             let info = media::probe_with_tags(&f.path).await;
@@ -264,9 +370,14 @@ pub async fn scan_library(
             },
         };
         let duration = row.info.as_ref().and_then(|i| i.duration_secs);
+        let hdr = row
+            .info
+            .as_ref()
+            .and_then(|i| i.video.as_ref())
+            .is_some_and(|v| v.hdr);
         let id = db.upsert_item(&row)?;
-        let thumb = thumbnail_path(thumbs_dir, id);
-        let ok = match make_thumbnail(&f.path, duration, &thumb).await {
+        thumbnailed.insert(id);
+        let ok = match make_thumbnail(&f.path, duration, hdr, thumbs_dir, id).await {
             Ok(()) => true,
             Err(e) => {
                 tracing::debug!("thumbnail for {}: {e:#}", f.path.display());
@@ -275,6 +386,9 @@ pub async fn scan_library(
         };
         db.set_thumbnail(id, ok)?;
         report.added_or_updated += 1;
+    }
+    if !music {
+        refresh_hdr_thumbnails(db, lib, thumbs_dir, &thumbnailed).await?;
     }
     progress(1.0);
     Ok(report)

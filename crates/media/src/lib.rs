@@ -8,7 +8,7 @@ pub mod hw;
 pub mod probe;
 
 pub use decide::{Plan, StreamAction, decide};
-pub use hw::Encoders;
+pub use hw::{Encoders, ThumbnailSupport, thumbnail_support};
 pub use probe::{AudioTags, probe, probe_with_tags};
 
 /// A command for a helper program (ffmpeg, ffprobe, tar, …). Always use this

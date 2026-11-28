@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { MediaItem } from "../api/gen/MediaItem";
-  import { thumbUrl } from "../api/client";
+  import Thumb from "./Thumb.svelte";
   import { href } from "../router.svelte";
   import { albumHref } from "../music.svelte";
   import { displayTitle, episodeLabel, progressFraction, runtime } from "../format";
@@ -14,7 +14,7 @@
     class="relative aspect-video overflow-hidden rounded-[10px] border border-line bg-surface-3 transition group-hover:-translate-y-0.5 group-hover:border-accent"
   >
     {#if item.has_thumbnail}
-      <img class="block size-full object-cover" src={thumbUrl(item.id)} alt="" loading="lazy" />
+      <Thumb {item} class="block size-full object-cover" loading="lazy" />
     {:else}
       <div class="grid h-full place-content-center text-4xl text-muted">{item.title.slice(0, 1)}</div>
     {/if}

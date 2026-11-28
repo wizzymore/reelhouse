@@ -181,11 +181,36 @@ pub async fn optimized_file(
 }
 
 pub async fn thumbnail(State(s): State<AppState>, Path(id): Path<i64>, req: Request) -> Response {
-    let mut res = serve_file(library::scan::thumbnail_path(&s.thumbs_dir, id), req).await;
-    res.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=3600"),
-    );
+    let res = serve_file(library::scan::thumbnail_path(&s.thumbs_dir, id), req).await;
+    thumbnail_response(res, None)
+}
+
+/// The HDR version of an HDR video's thumbnail (AVIF). Falls back to the
+/// JPEG while there is none (not made yet, or ffmpeg can't), so the UI can
+/// ask for it whenever the video is HDR.
+pub async fn hdr_thumbnail(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+    req: Request,
+) -> Response {
+    let avif = library::scan::hdr_thumbnail_path(&s.thumbs_dir, id);
+    if tokio::fs::try_exists(&avif).await.unwrap_or(false) {
+        let res = serve_file(avif, req).await;
+        return thumbnail_response(res, Some("image/avif"));
+    }
+    thumbnail(State(s), Path(id), req).await
+}
+
+fn thumbnail_response(mut res: Response, mime: Option<&'static str>) -> Response {
+    let h = res.headers_mut();
+    if let Some(mime) = mime
+        && h.contains_key(header::CONTENT_TYPE)
+    {
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    }
+    // Revalidated each time (a cheap 304 on the LAN): thumbnails are made
+    // again when files change or HDR thumbnails get added, at the same URL.
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     res
 }
 

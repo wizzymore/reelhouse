@@ -277,23 +277,73 @@ pub fn stream_args(
 }
 
 /// Grab one frame as a JPEG poster.
-pub fn thumbnail_args(input: &Path, at: f64, output: &Path) -> Vec<String> {
+/// HDR (PQ or HLG) → SDR BT.709, for stills: to linear light, BT.2020 →
+/// BT.709 primaries, Mobius tone curve, back to BT.709 gamma. Without it an
+/// HDR frame saved as JPEG looks grey and flat. Mobius keeps the picture's
+/// contrast and colour; Hable came out too dark and Reinhard too flat on test
+/// films. Needs `zscale` (zimg).
+pub const TONEMAP_TO_SDR: &str = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
+     tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuvj420p";
+
+/// Pick the frame and shrink it first: the rest of the chain works on 640 px.
+const THUMBNAIL_FRAME: &str = "scale=640:-2,thumbnail=50";
+
+/// The frame, kept HDR, as an AVIF.
+#[derive(Debug, Clone, Copy)]
+pub struct HdrThumbnail<'a> {
+    pub output: &'a Path,
+    /// `libaom-av1` or `libsvtav1` (see [`crate::thumbnail_support`]).
+    pub encoder: &'a str,
+}
+
+/// A representative frame near `at`, 640 px wide, as a JPEG at `output`.
+/// `tonemap`: the video is HDR, so convert the JPEG to SDR. `hdr`: also save
+/// the same frame as a 10-bit AVIF that stays HDR (its colour tags, PQ or HLG
+/// and BT.2020, come from the video).
+pub fn thumbnail_args(
+    input: &Path,
+    at: f64,
+    output: &Path,
+    tonemap: bool,
+    hdr: Option<HdrThumbnail>,
+) -> Vec<String> {
     let mut a = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         .map(s)
         .to_vec();
     a.extend([s("-ss"), format!("{at:.2}"), s("-i"), path_arg(input)]);
-    a.extend(
-        [
-            "-frames:v",
-            "1",
-            "-vf",
-            "thumbnail=50,scale=640:-2",
-            "-q:v",
-            "4",
-        ]
-        .map(s),
-    );
+    let sdr = if tonemap {
+        format!(",{TONEMAP_TO_SDR}")
+    } else {
+        String::new()
+    };
+    let Some(hdr) = hdr else {
+        a.extend([
+            s("-frames:v"),
+            s("1"),
+            s("-vf"),
+            format!("{THUMBNAIL_FRAME}{sdr}"),
+            s("-q:v"),
+            s("4"),
+            path_arg(output),
+        ]);
+        return a;
+    };
+    // One decode, two pictures of the same frame.
+    a.extend([
+        s("-filter_complex"),
+        format!(
+            "[0:v:0]{THUMBNAIL_FRAME},split=2[s][h];[s]null{sdr}[sdr];[h]format=yuv420p10le[hdr]"
+        ),
+    ]);
+    a.extend(["-map", "[sdr]", "-frames:v", "1", "-q:v", "4"].map(s));
     a.push(path_arg(output));
+    a.extend(["-map", "[hdr]", "-frames:v", "1", "-c:v"].map(s));
+    a.push(s(hdr.encoder));
+    match hdr.encoder {
+        "libaom-av1" => a.extend(["-still-picture", "1", "-crf", "28", "-cpu-used", "6"].map(s)),
+        _ => a.extend(["-crf", "30", "-preset", "8"].map(s)),
+    }
+    a.extend([s("-f"), s("avif"), path_arg(hdr.output)]);
     a
 }
 
@@ -509,6 +559,43 @@ pub fn parse_progress_line(line: &str) -> Option<f64> {
 mod tests {
     use super::*;
     use api_types::{AudioTrack, PlaybackMode, VideoInfo};
+
+    #[test]
+    fn thumbnails() {
+        let (input, jpg, avif) = (Path::new("in.mkv"), Path::new("1.jpg"), Path::new("1.avif"));
+        let arg = |a: &[String], flag: &str| {
+            let i = a.iter().position(|x| x == flag).expect(flag);
+            a[i + 1].clone()
+        };
+
+        // SDR video: frame, scaled, as before.
+        let a = thumbnail_args(input, 12.0, jpg, false, None);
+        assert_eq!(arg(&a, "-vf"), "scale=640:-2,thumbnail=50");
+        assert_eq!(a.last().unwrap(), "1.jpg");
+
+        // HDR video, no AV1 encoder: the JPEG is converted to SDR.
+        let a = thumbnail_args(input, 12.0, jpg, true, None);
+        assert_eq!(
+            arg(&a, "-vf"),
+            format!("scale=640:-2,thumbnail=50,{TONEMAP_TO_SDR}")
+        );
+
+        // HDR video with AVIF: one decode, SDR JPEG + 10-bit AVIF.
+        let hdr = HdrThumbnail {
+            output: avif,
+            encoder: "libaom-av1",
+        };
+        let a = thumbnail_args(input, 12.0, jpg, true, Some(hdr));
+        let graph = arg(&a, "-filter_complex");
+        assert!(graph.contains("split=2[s][h]"));
+        assert!(graph.contains(&format!("[s]null,{TONEMAP_TO_SDR}[sdr]")));
+        assert!(graph.contains("[h]format=yuv420p10le[hdr]"));
+        assert_eq!(arg(&a, "-c:v"), "libaom-av1");
+        assert_eq!(arg(&a, "-f"), "avif");
+        assert_eq!(a.last().unwrap(), "1.avif");
+        let jpg_at = a.iter().position(|x| x == "1.jpg").unwrap();
+        assert!(jpg_at < a.iter().position(|x| x == "[hdr]").unwrap());
+    }
 
     fn info() -> MediaInfo {
         MediaInfo {
