@@ -168,7 +168,14 @@ fn browse(s: &AppState, headers: &HeaderMap, body: &str) -> Response {
         .take(if count == 0 { usize::MAX } else { count })
         .collect();
     let returned = page.len();
-    let didl = content::didl(&page, &base_url(s, headers));
+    let audiobooks = match content::audiobook_libraries(&s.db) {
+        Ok(a) => a,
+        Err(e) => {
+            tracing::warn!("DLNA browse failed: {e:#}");
+            return soap_error(501, "Action Failed");
+        }
+    };
+    let didl = content::didl(&page, &base_url(s, headers), &audiobooks);
     soap_ok(
         xml::CDS_TYPE,
         "Browse",
@@ -185,6 +192,8 @@ async fn cms_control(headers: HeaderMap) -> Response {
     let action = soap_action(&headers);
     match action.as_str() {
         "GetProtocolInfo" => {
+            // Everything `content::mime` can return: some players only show
+            // items whose type is listed here.
             let source = [
                 "video/x-matroska",
                 "video/mp4",
@@ -192,7 +201,18 @@ async fn cms_control(headers: HeaderMap) -> Response {
                 "video/x-msvideo",
                 "video/vnd.dlna.mpeg-tts",
                 "video/x-ms-wmv",
+                "video/x-flv",
                 "video/mpeg",
+                "video/ogg",
+                "audio/mpeg",
+                "audio/mp4",
+                "audio/flac",
+                "audio/ogg",
+                "audio/wav",
+                "audio/aiff",
+                "audio/x-ms-wma",
+                "audio/aac",
+                "audio/x-matroska",
             ]
             .map(|m| format!("http-get:*:{m}:*"))
             .join(",");

@@ -214,7 +214,9 @@ to an older release means restoring that backup.
 Reelhouse is also a **DLNA media server**, so TVs (LG, Samsung, Sony…), consoles and other DLNA players find it
 on the network without installing anything. On an LG TV it shows up as a source (e.g. **Home → Media Player**, or
 the input / connected-devices list) named after the server. Browse **Movies**, **Shows → show → season**,
-**Music/Audiobooks → album or book** or **Recently Added**, and play.
+**Music/Audiobooks → album or book** or **Recently Added**, and play. Audiobook parts are sent as UPnP
+`audioBook` items with their author, so players that know audiobooks treat them as such. Some TVs list audio only
+in their Music section, not under Videos or All.
 
 The TV gets the **original file**, untouched, with byte-range seeking, and plays it with its own decoder: 4K, HDR10,
 Dolby Vision and Dolby Digital Plus work as well as the TV supports them. Subtitles inside the file are handled

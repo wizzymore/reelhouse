@@ -7,11 +7,13 @@
 //! ├── lib:2                     Shows
 //! │   └── show:2:<hex name>     a show
 //! │       └── season:2:<hex>:1  Season 1 → item:…
-//! └── lib:3                     Music
-//!     └── album:3:<hex key>     an album → item:…
+//! ├── lib:3                     Music
+//! │   └── album:3:<hex key>     an album → item:…
+//! └── lib:4                     Audiobooks
+//!     └── album:4:<hex key>     a book → item:… (audioBook)
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::Result;
 use api_types::{LibraryKind, MediaItem, MediaKind};
@@ -140,6 +142,55 @@ fn item_title(i: &MediaItem) -> String {
             None => i.title.clone(),
         },
     }
+}
+
+/// How the tracks of one album/book are numbered in their titles. Many TVs
+/// sort a folder by title, so numbers are zero-padded to the same width
+/// ("01." … "12.", "001." … "140." for a book in many MP3 parts), and get a
+/// disc prefix ("2-05.") when the album spans several discs, where track
+/// numbers repeat.
+struct Numbering {
+    width: usize,
+    discs: bool,
+}
+
+impl Numbering {
+    fn of(tracks: &[MediaItem]) -> Self {
+        let max = tracks.iter().filter_map(|i| i.track).max().unwrap_or(0);
+        let discs: HashSet<u32> = tracks.iter().filter_map(|i| i.disc).collect();
+        Self {
+            width: max.to_string().len().max(2),
+            discs: discs.len() > 1,
+        }
+    }
+
+    fn title(&self, i: &MediaItem) -> String {
+        let w = self.width;
+        match (i.disc, i.track) {
+            (Some(d), Some(t)) if self.discs => format!("{d}-{t:0w$}. {}", i.title),
+            (_, Some(t)) => format!("{t:0w$}. {}", i.title),
+            _ => i.title.clone(),
+        }
+    }
+}
+
+/// Ids of the audiobook libraries. Their files are tracks like music, but
+/// are described to DLNA clients as audiobooks.
+pub fn audiobook_libraries(db: &Db) -> Result<HashSet<i64>> {
+    Ok(db
+        .libraries()?
+        .into_iter()
+        .filter(|l| l.kind == LibraryKind::Audiobooks)
+        .map(|l| l.id)
+        .collect())
+}
+
+/// The book's author: album artist, else the file's artist.
+fn author(i: &MediaItem) -> Option<&str> {
+    i.album_artist
+        .as_deref()
+        .filter(|a| !a.is_empty())
+        .or(i.artist.as_deref())
 }
 
 /// Title shown in mixed lists (Recently Added).
@@ -372,7 +423,17 @@ pub fn children(db: &Db, id: &ObjectId) -> Result<Option<Vec<Entry>>> {
         }
         ObjectId::Album { lib, key } => match albums(db, *lib)?.remove(key) {
             None => return Ok(None),
-            Some(tracks) => items(tracks, item_title),
+            Some(tracks) => {
+                let numbering = Numbering::of(&tracks);
+                tracks
+                    .into_iter()
+                    .map(|i| Entry::Item {
+                        parent: parent.clone(),
+                        title: numbering.title(&i),
+                        item: Box::new(i),
+                    })
+                    .collect()
+            }
         },
         ObjectId::Item(_) => vec![],
     }))
@@ -424,8 +485,9 @@ fn duration(secs: f64) -> String {
     )
 }
 
-/// DIDL-Lite document for these entries. `base` is e.g. `http://192.168.1.5:7480`.
-pub fn didl(entries: &[Entry], base: &str) -> String {
+/// DIDL-Lite document for these entries. `base` is e.g. `http://192.168.1.5:7480`;
+/// `audiobooks` is [`audiobook_libraries`].
+pub fn didl(entries: &[Entry], base: &str, audiobooks: &HashSet<i64>) -> String {
     let mut x = String::from(
         r#"<DIDL-Lite xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:dlna="urn:schemas-dlna-org:metadata-1-0/">"#,
     );
@@ -444,9 +506,12 @@ pub fn didl(entries: &[Entry], base: &str) -> String {
             )),
             Entry::Item { parent, title, item } => {
                 let info = item.info.clone().unwrap_or_default();
+                let audiobook =
+                    item.kind == MediaKind::Track && audiobooks.contains(&item.library_id);
                 let class = match item.kind {
                     MediaKind::Movie => "object.item.videoItem.movie",
                     MediaKind::Episode => "object.item.videoItem",
+                    MediaKind::Track if audiobook => "object.item.audioItem.audioBook",
                     MediaKind::Track => "object.item.audioItem.musicTrack",
                 };
                 let mut res_attrs = format!(r#" size="{}""#, item.size);
@@ -481,7 +546,24 @@ pub fn didl(entries: &[Entry], base: &str) -> String {
                         x.push_str(&format!("<upnp:episodeSeason>{s}</upnp:episodeSeason>"));
                     }
                 }
-                if item.kind == MediaKind::Track {
+                if audiobook {
+                    // Book players look for the author; music-minded ones
+                    // only show artist/album, so those stay too.
+                    if let Some(a) = author(item) {
+                        x.push_str(&format!(
+                            "<upnp:author>{0}</upnp:author><dc:creator>{0}</dc:creator><upnp:artist>{0}</upnp:artist>",
+                            escape(a)
+                        ));
+                    }
+                    if let Some(b) = &item.album {
+                        x.push_str(&format!("<upnp:album>{}</upnp:album>", escape(b)));
+                    }
+                    if let Some(t) = item.track {
+                        x.push_str(&format!(
+                            "<upnp:originalTrackNumber>{t}</upnp:originalTrackNumber>"
+                        ));
+                    }
+                } else if item.kind == MediaKind::Track {
                     if let Some(a) = &item.artist {
                         x.push_str(&format!(
                             "<upnp:artist>{0}</upnp:artist><dc:creator>{0}</dc:creator>",
@@ -611,9 +693,10 @@ mod tests {
                 Entry::Container { .. } => panic!("expected tracks"),
             })
             .collect();
-        assert_eq!(names, ["1. Song 1", "2. Song 2"], "in track order");
-        let xml = didl(&tracks, "http://h:1");
+        assert_eq!(names, ["01. Song 1", "02. Song 2"], "in track order");
+        let xml = didl(&tracks, "http://h:1", &audiobook_libraries(&db).unwrap());
         assert!(xml.contains("object.item.audioItem.musicTrack"));
+        assert!(!xml.contains("audioBook"));
         assert!(xml.contains("<upnp:artist>Art &amp; Co</upnp:artist>"));
         assert!(xml.contains("http-get:*:audio/flac:"));
         // The track's parent is its album.
@@ -621,6 +704,81 @@ mod tests {
             panic!()
         };
         assert!(parent.starts_with("album:"));
+    }
+
+    #[test]
+    fn audiobooks_browse_as_books() {
+        use api_types::{AudioTrack, MediaInfo, NewLibrary};
+        use library::db::ItemRow;
+
+        let db = Db::open_in_memory().unwrap();
+        let lib = db
+            .create_library(&NewLibrary {
+                name: "Audiobooks".into(),
+                path: "/a".into(),
+                kind: LibraryKind::Audiobooks,
+            })
+            .unwrap();
+        // A two-CD book in MP3 parts; disc 2 has more than 9 tracks.
+        let parts = (1..=2)
+            .map(|n| (1, n))
+            .chain((1..=10).map(|n| (2, n)))
+            .collect::<Vec<_>>();
+        for &(disc, n) in &parts {
+            db.upsert_item(&ItemRow {
+                library_id: lib,
+                path: format!("/a/Author/Book/CD{disc}/{n}.mp3"),
+                kind: MediaKind::Track,
+                title: format!("Part {n}"),
+                year: None,
+                show_title: None,
+                season: None,
+                episode: None,
+                artist: Some("Narrator".into()),
+                album: Some("The Book".into()),
+                album_artist: Some("The Author".into()),
+                track: Some(n),
+                disc: Some(disc),
+                size: 1,
+                mtime: 1,
+                info: Some(MediaInfo {
+                    container: "mp3".into(),
+                    audio_tracks: vec![AudioTrack {
+                        index: 0,
+                        codec: "mp3".into(),
+                        channels: 2,
+                        language: None,
+                        title: None,
+                        default: true,
+                    }],
+                    ..Default::default()
+                }),
+            })
+            .unwrap();
+        }
+        let books = children(&db, &ObjectId::Library(lib)).unwrap().unwrap();
+        let [Entry::Container { id: book, title, .. }] = books.as_slice() else {
+            panic!("expected one book")
+        };
+        assert_eq!(title, "The Book — The Author");
+        let parts = children(&db, book).unwrap().unwrap();
+        let names: Vec<&str> = parts
+            .iter()
+            .map(|e| match e {
+                Entry::Item { title, .. } => title.as_str(),
+                Entry::Container { .. } => panic!("expected parts"),
+            })
+            .collect();
+        assert_eq!(names[..3], ["1-01. Part 1", "1-02. Part 2", "2-01. Part 1"]);
+        assert_eq!(names[11], "2-10. Part 10");
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(sorted, names, "a TV sorting by title keeps the order");
+        let xml = didl(&parts, "http://h:1", &audiobook_libraries(&db).unwrap());
+        assert!(xml.contains("object.item.audioItem.audioBook"));
+        assert!(!xml.contains("musicTrack"));
+        assert!(xml.contains("<upnp:author>The Author</upnp:author>"));
+        assert!(xml.contains("http-get:*:audio/mpeg:"));
     }
 
     #[test]
