@@ -33,7 +33,11 @@ tauri-plugin-process = "3.0.0-alpha.3"
 # Enable DevTools in release builds.
 devtools = ["tauri-runtime-wry/devtools"]
 
+# Thin LTO with the default codegen units instead of full LTO with
+# codegen-units = 1: a somewhat larger binary, but the build runs in parallel
+# and takes far less time (CI builds the app twice for the universal macOS
+# app). The app's heavy work happens in the webview, so speed doesn't suffer
+# noticeably.
 [profile.release]
-codegen-units = 1
-lto = true
+lto = "thin"
 strip = true

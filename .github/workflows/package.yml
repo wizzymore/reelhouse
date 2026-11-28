@@ -15,6 +15,11 @@
 # first open ("Not Opened"; System Settings → Privacy & Security → Open
 # Anyway), Windows SmartScreen shows
 # "More info → Run anyway".
+#
+# Speed: tests run in ci.yml (on every push to master), not here. ci.yml also
+# saves the build caches these jobs restore (caches saved by a tag build can't
+# be used by the next tag), so keep the rust-cache keys, targets, build
+# commands and CARGO_* environment the same in both files.
 name: Package
 
 on:
@@ -31,6 +36,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Unused here, but part of rust-cache's key: must match ci.yml.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   server-macos:
@@ -55,11 +62,9 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          shared-key: server-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: pnpm install --frozen-lockfile
-      - name: Test
-        if: matrix.label == 'arm64' # tests run natively
-        run: cargo test --workspace
       - name: Build app, dmg and CLI (with ffmpeg)
         run: scripts/bundle-macos-server.sh --target ${{ matrix.target }} --with-ffmpeg --dmg
       - name: Collect
@@ -91,9 +96,10 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: server-windows
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: pnpm install --frozen-lockfile
-      - name: Test
-        run: cargo test --workspace
       - name: Install Inno Setup
         shell: pwsh
         run: |
@@ -125,6 +131,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
+          shared-key: client-macos
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: pnpm install --frozen-lockfile
       - name: Build app, dmg and signed update package
         env:
@@ -161,6 +169,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: client/src-tauri
+          shared-key: client-windows
+          save-if: ${{ github.ref == 'refs/heads/master' }}
       - run: pnpm install --frozen-lockfile
       - name: Build installers and signed update packages
         env:
