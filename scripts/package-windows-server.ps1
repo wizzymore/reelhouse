@@ -10,8 +10,10 @@
 #         dist\Reelhouse-Server-<version>-windows-x64-setup.exe
 param(
     [string]$FfmpegDir,
-    # BtbN's static GPL builds, latest of this FFmpeg release branch.
-    [string]$FfmpegBranch = "9.0",
+    # BtbN's static GPL builds, latest of this FFmpeg release branch (e.g.
+    # "9.1"). Default: the newest release branch BtbN builds. They only keep
+    # the newest few, so a pinned branch stops downloading when it's dropped.
+    [string]$FfmpegBranch,
     [switch]$SkipBuild,
     [switch]$NoInstaller
 )
@@ -31,6 +33,14 @@ if (-not $SkipBuild) {
 }
 
 if (-not $FfmpegDir) {
+    if (-not $FfmpegBranch) {
+        $assets = (Invoke-RestMethod "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/tags/latest").assets.name
+        $FfmpegBranch = $assets |
+            ForEach-Object { if ($_ -match '^ffmpeg-n(\d+\.\d+)-latest-win64-gpl-\1\.zip$') { $Matches[1] } } |
+            Sort-Object { [version]$_ } -Descending |
+            Select-Object -First 1
+        if (-not $FfmpegBranch) { throw "No win64-gpl release build found in BtbN/FFmpeg-Builds" }
+    }
     $FfmpegDir = Join-Path $root "target\ffmpeg-$FfmpegBranch"
     if (-not (Test-Path "$FfmpegDir\ffmpeg.exe")) {
         $name = "ffmpeg-n$FfmpegBranch-latest-win64-gpl-$FfmpegBranch"

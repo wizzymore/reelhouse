@@ -96,9 +96,6 @@ jobs:
   server-windows:
     name: Server (Windows x64)
     runs-on: [self-hosted, Windows, X64]
-    env:
-      # BtbN's static GPL builds, latest of this FFmpeg release branch.
-      FFMPEG_BRANCH: "9.0"
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -123,7 +120,7 @@ jobs:
           }
       - name: Build zip and installer (with ffmpeg)
         shell: pwsh
-        run: ./scripts/package-windows-server.ps1 -FfmpegBranch $env:FFMPEG_BRANCH
+        run: ./scripts/package-windows-server.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: server-windows
