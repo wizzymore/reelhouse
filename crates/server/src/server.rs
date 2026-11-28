@@ -225,13 +225,28 @@ pub async fn serve(
 
     tracing::info!(name = %info.name, id = %info.id, data = %data_dir.display(), "listening on http://{addr}");
     on_ready(&info);
-    axum::serve(
+    let serve = axum::serve(
         listener,
         // Connection info lets admin endpoints accept only local requests.
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal(shutdown.clone()))
-    .await?;
+    .into_future();
+    // Graceful shutdown waits for open connections to finish, and a video
+    // being streamed or a TV that keeps one open can take forever: stopping
+    // (Quit, an update's restart) mustn't hang on them. Past the grace
+    // period, the rest are dropped.
+    let grace = async {
+        shutdown.cancelled().await;
+        tokio::time::sleep(SHUTDOWN_GRACE).await;
+    };
+    tokio::select! {
+        r = serve => r?,
+        () = grace => tracing::info!(
+            "connections still open {} s after stopping; closing them",
+            SHUTDOWN_GRACE.as_secs()
+        ),
+    }
     // Stop live transcodes now rather than leaving ffmpeg running.
     state.hls.stop_all().await;
     // Let DLNA say goodbye so TVs drop us from their source lists.
@@ -241,6 +256,9 @@ pub async fn serve(
     tracing::info!("stopped");
     Ok(())
 }
+
+/// How long stopping waits for open connections (streams, TVs) to finish.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The token (tray "Quit", `reelhouse-server stop`), Ctrl+C, or SIGTERM
 /// (what `kill`, launchd and systemd send). SIGHUP is ignored, so closing the

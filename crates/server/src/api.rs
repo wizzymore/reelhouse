@@ -243,10 +243,16 @@ async fn update_settings(
 }
 
 async fn events(State(s): State<AppState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let stream = BroadcastStream::new(s.events.subscribe()).filter_map(|e| async move {
-        let e = e.ok()?;
-        Some(Ok(Event::default().json_data(e).ok()?))
-    });
+    // Ends when the server stops: an open event stream (any browser tab)
+    // would otherwise keep the graceful shutdown waiting forever, and an
+    // installed update would never restart. Browsers reconnect by themselves.
+    let shutdown = s.shutdown.clone();
+    let stream = BroadcastStream::new(s.events.subscribe())
+        .filter_map(|e| async move {
+            let e = e.ok()?;
+            Some(Ok(Event::default().json_data(e).ok()?))
+        })
+        .take_until(async move { shutdown.cancelled().await });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
