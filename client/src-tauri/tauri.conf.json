@@ -1,6 +1,6 @@
 {
   "productName": "Reelhouse",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "identifier": "app.reelhouse.client",
   "build": {
     "frontendDist": "../../web/dist",
