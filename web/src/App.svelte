@@ -4,8 +4,9 @@
   import { Button } from "./lib/ui";
   import { router, go } from "./router.svelte";
   import { startLive } from "./store.svelte";
-  import { checkAppUpdate, refreshServerUpdate } from "./updates.svelte";
+  import { startUpdateChecks } from "./updates.svelte";
   import Nav from "./components/Nav.svelte";
+  import UpdateBanner from "./components/UpdateBanner.svelte";
   import Connect from "./routes/Connect.svelte";
   import Home from "./routes/Home.svelte";
   import LibraryView from "./routes/Library.svelte";
@@ -29,11 +30,8 @@
       phase = await connect();
       if (phase === "ready") {
         await startLive();
-        // Look for updates once things have settled.
-        setTimeout(() => {
-          void checkAppUpdate();
-          void refreshServerUpdate();
-        }, 3000);
+        // Look for updates once things have settled, and daily after that.
+        setTimeout(startUpdateChecks, 3000);
       }
     } catch (e) {
       error = String(e);
@@ -66,6 +64,7 @@
   {/key}
 {:else}
   <Nav />
+  <UpdateBanner />
   <main class="mx-auto max-w-[1600px] px-8 pt-6 {music.queue.length ? 'pb-32' : 'pb-16'}">
     {#if route.name === "home"}
       <Home />

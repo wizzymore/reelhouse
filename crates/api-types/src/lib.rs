@@ -507,7 +507,21 @@ pub struct UpdateStatus {
     pub last_checked: Option<i64>,
     /// Set while downloading/installing.
     pub installing: bool,
+    /// What the install is doing (null when not installing).
+    pub install_stage: Option<InstallStage>,
+    /// Download progress 0–1 while downloading; null otherwise, or when the
+    /// size is unknown.
+    pub progress: Option<f32>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum InstallStage {
+    Downloading,
+    /// Verifying, unpacking and swapping in the new files.
+    Installing,
 }
 
 /// Server-sent events on `/api/events`.

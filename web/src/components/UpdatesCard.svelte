@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { api } from "../api/client";
   import { Badge, Button, Card, Spinner } from "../lib/ui";
   import { isDesktop } from "../platform";
   import {
     checkAppUpdate,
+    followServerInstall,
     installAppUpdate,
     installServerUpdate,
     refreshServerUpdate,
@@ -32,17 +32,21 @@
     const target = updates.server?.available?.version;
     await installServerUpdate();
     if (!updates.serverInstalling || !target) return;
-    for (let i = 0; i < 600; i++) {
-      await new Promise((r) => setTimeout(r, 1000));
-      const info = await api.status().catch(() => null);
-      if (info?.info.version === target) {
-        location.reload();
-        return;
-      }
+    if (await followServerInstall(target)) {
+      location.reload();
+      return;
     }
-    updates.serverInstalling = false;
-    updates.serverError = "The server did not come back with the new version; check its log.";
+    if (updates.serverInstalling) {
+      updates.serverInstalling = false;
+      updates.serverError = "The server did not come back with the new version; check its log.";
+    }
   }
+
+  const serverProgress = $derived(
+    updates.server?.install_stage === "downloading" && updates.server.progress != null
+      ? Math.round(updates.server.progress * 100)
+      : null,
+  );
 
   const appBusy = $derived(updates.app.phase === "checking" || updates.app.phase === "downloading");
 </script>
@@ -59,7 +63,7 @@
   <span class="h-3.5 w-14 rounded-full bg-surface-3 motion-safe:animate-pulse" aria-hidden="true"></span>
 {/snippet}
 
-<Card section class="grid gap-3">
+<Card section class="grid grid-cols-1 gap-3">
   <h2 class="m-0">Updates</h2>
 
   {#if isDesktop}
@@ -116,7 +120,11 @@
         {#if !updates.server.enabled}
           <span class="text-sm text-muted">Self-update off (development build)</span>
         {:else if updates.serverInstalling || updates.server.installing}
-          {@render busy("Installing… the server will restart.")}
+          {@render busy(
+            updates.server?.install_stage === "downloading"
+              ? `Downloading…${serverProgress != null ? ` ${serverProgress}%` : ""}`
+              : "Installing… the server will restart.",
+          )}
         {:else if checkingServer}
           {@render busy("Checking for updates…")}
         {:else if updates.server.available}

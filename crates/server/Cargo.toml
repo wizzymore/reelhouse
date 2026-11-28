@@ -40,6 +40,7 @@ auto-launch = "0.6"
 open = "5"
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 png = "0.18"
+notify-rust = "4"
 socket2 = { version = "0.6", features = ["all"] }
 if-addrs.workspace = true
 reqwest = { version = "0.13", default-features = false, features = [

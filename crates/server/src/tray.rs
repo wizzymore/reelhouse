@@ -8,10 +8,13 @@
 //! The server runs on its own thread; when it stops for any reason it sends
 //! on `server_stopped`, and the tray then exits too.
 
+use std::cell::RefCell;
+use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use anyhow::Result;
+use api_types::{InstallStage, UpdateStatus};
 use tokio_util::sync::CancellationToken;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -23,16 +26,66 @@ pub struct TrayConfig {
     pub port: u16,
     /// Server options for the login item.
     pub server_args: Vec<String>,
+    pub data_dir: PathBuf,
+}
+
+/// How often the tray re-reads the update state: often while an update
+/// installs (its progress is shown), rarely otherwise.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+const REFRESH: Duration = Duration::from_secs(2);
+const REFRESH_INSTALLING: Duration = Duration::from_millis(500);
+
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn refresh_interval() -> Duration {
+    if crate::update::status().installing {
+        REFRESH_INSTALLING
+    } else {
+        REFRESH
+    }
 }
 
 struct Tray {
-    _icon: TrayIcon,
+    icon: TrayIcon,
     open: MenuItem,
     login: CheckMenuItem,
     update: MenuItem,
-    update_label: std::cell::RefCell<String>,
+    update_label: RefCell<String>,
+    tooltip: RefCell<String>,
+    /// The version we last showed an "update available" notification for.
+    notified: RefCell<Option<String>>,
     quit: MenuItem,
     cfg: TrayConfig,
+}
+
+/// The update menu item (label, enabled) and the tooltip's second line, for
+/// an update state.
+fn update_texts(st: &UpdateStatus) -> (String, bool, Option<String>) {
+    let version = st.available.as_ref().map(|u| u.version.as_str());
+    let named = |what: &str| match version {
+        Some(v) => format!("{what} Update {v}…"),
+        None => format!("{what} Update…"),
+    };
+    if !st.enabled {
+        return ("Check for Updates…".into(), false, None);
+    }
+    if st.installing {
+        let text = match (st.install_stage, st.progress) {
+            (Some(InstallStage::Downloading), Some(p)) => {
+                format!("{} {}%", named("Downloading"), (p * 100.0).round() as u32)
+            }
+            (Some(InstallStage::Downloading), None) => named("Downloading"),
+            _ => named("Installing"),
+        };
+        return (text.clone(), false, Some(text));
+    }
+    match version {
+        Some(v) => (
+            format!("Install Update {v}…"),
+            true,
+            Some(format!("Update {v} available")),
+        ),
+        None => ("Check for Updates…".into(), true, None),
+    }
 }
 
 impl Tray {
@@ -63,33 +116,59 @@ impl Tray {
         let builder = builder.with_icon(icon()?);
         let icon = builder.build()?;
         Ok(Self {
-            _icon: icon,
+            icon,
             open,
             login,
             update,
             update_label: Default::default(),
+            tooltip: RefCell::new(format!("Reelhouse: {}", cfg.server_name)),
+            notified: Default::default(),
             quit,
             cfg,
         })
     }
 
-    /// Keep the update item in step with the update state.
+    /// Keep the update item and tooltip in step with the update state, and
+    /// announce a newly found update once.
     fn refresh(&self) {
         let st = crate::update::status();
-        let (label, enabled) = if !st.enabled {
-            ("Check for Updates…".to_string(), false)
-        } else if st.installing {
-            ("Installing Update…".to_string(), false)
-        } else if let Some(u) = &st.available {
-            (format!("Install Update {}…", u.version), true)
-        } else {
-            ("Check for Updates…".to_string(), true)
-        };
+        let (label, enabled, detail) = update_texts(&st);
         if *self.update_label.borrow() != label {
             self.update.set_text(&label);
             *self.update_label.borrow_mut() = label;
         }
         self.update.set_enabled(enabled);
+
+        let mut tooltip = format!("Reelhouse: {}", self.cfg.server_name);
+        if let Some(d) = detail {
+            tooltip = format!("{tooltip}\n{d}");
+        }
+        if *self.tooltip.borrow() != tooltip {
+            if let Err(e) = self.icon.set_tooltip(Some(&tooltip)) {
+                tracing::debug!("tray tooltip: {e}");
+            }
+            *self.tooltip.borrow_mut() = tooltip;
+        }
+
+        if let Some(u) = &st.available
+            && !st.installing
+            && self.notified.borrow().as_deref() != Some(u.version.as_str())
+        {
+            *self.notified.borrow_mut() = Some(u.version.clone());
+            let where_ = if cfg!(target_os = "macos") {
+                "the Reelhouse menu bar icon"
+            } else {
+                "the Reelhouse tray icon"
+            };
+            crate::notify::show(
+                format!("Reelhouse Server {} is available", u.version),
+                format!(
+                    "You have {}. To install it, choose Install Update in {where_}, or use Settings in Reelhouse.",
+                    st.current_version
+                ),
+                &self.cfg.data_dir,
+            );
+        }
     }
 
     /// Handle one menu event; returns false when the user chose Quit.
@@ -183,8 +262,8 @@ pub fn run(
     let mut tray: Option<Tray> = None;
     let mut error = None;
     event_loop.run_return(|event, _, control_flow| {
-        // Occasionally refresh the update item; everything else is event-driven.
-        *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(2));
+        // Periodically refresh the update item; everything else is event-driven.
+        *control_flow = ControlFlow::WaitUntil(Instant::now() + refresh_interval());
         match event {
             // macOS: the icon must be created once the loop is running.
             Event::NewEvents(StartCause::Init) => {
@@ -231,7 +310,7 @@ pub fn run(
     let tray = Tray::build(cfg)?;
     while server_stopped.try_recv().is_err() {
         tray.refresh();
-        if let Ok(ev) = MenuEvent::receiver().recv_timeout(Duration::from_millis(500))
+        if let Ok(ev) = MenuEvent::receiver().recv_timeout(REFRESH_INSTALLING)
             && !tray.handle(&ev, &shutdown)
         {
             break;
@@ -351,6 +430,61 @@ mod tests {
         }
         let (_, w, h) = decode(TEMPLATE).unwrap();
         assert_eq!((w, h), (32, 32));
+    }
+
+    fn status(
+        installing: bool,
+        stage: Option<InstallStage>,
+        progress: Option<f32>,
+    ) -> UpdateStatus {
+        UpdateStatus {
+            enabled: true,
+            current_version: "0.1.5".into(),
+            available: Some(api_types::ServerUpdate {
+                version: "0.1.6".into(),
+                notes: None,
+                pub_date: None,
+                url: String::new(),
+                sha256: String::new(),
+                size: None,
+            }),
+            last_checked: None,
+            installing,
+            install_stage: stage,
+            progress,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn update_item_shows_progress() {
+        let texts = update_texts;
+        assert_eq!(
+            texts(&status(false, None, None)),
+            (
+                "Install Update 0.1.6…".into(),
+                true,
+                Some("Update 0.1.6 available".into())
+            )
+        );
+        assert_eq!(
+            texts(&status(true, Some(InstallStage::Downloading), Some(0.416))).0,
+            "Downloading Update 0.1.6… 42%"
+        );
+        assert_eq!(
+            texts(&status(true, Some(InstallStage::Downloading), None)).0,
+            "Downloading Update 0.1.6…"
+        );
+        let (label, enabled, tip) = texts(&status(true, Some(InstallStage::Installing), None));
+        assert_eq!(label, "Installing Update 0.1.6…");
+        assert!(!enabled);
+        assert_eq!(tip.as_deref(), Some("Installing Update 0.1.6…"));
+
+        let mut none = status(false, None, None);
+        none.available = None;
+        assert_eq!(texts(&none), ("Check for Updates…".into(), true, None));
+        none.enabled = false;
+        assert!(!texts(&none).1);
     }
 
     #[test]

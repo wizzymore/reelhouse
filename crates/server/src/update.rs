@@ -1,7 +1,8 @@
 //! Self-update. The server checks releases.eptic.ro once a day; when a newer
-//! release exists the tray shows "Install Update…" and the web UI says so.
-//! Nothing is installed until asked (tray, web UI from the local network, or
-//! `reelhouse-server update`).
+//! release exists the tray shows a notification and "Install Update…", and
+//! the web UI says so. Nothing is installed until asked (tray, web UI from the
+//! local network, or `reelhouse-server update`). While installing, [`status`]
+//! reports the stage and download progress (shown in the tray and web UI).
 //!
 //! Installing: download the package for this platform and install type
 //! (macOS app bundle, or a folder with the binary), verify its SHA-256, swap
@@ -14,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use api_types::{ServerUpdate, UpdateStatus};
+use api_types::{InstallStage, ServerUpdate, UpdateStatus};
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -30,6 +31,8 @@ struct State {
     available: Option<ServerUpdate>,
     last_checked: Option<i64>,
     installing: bool,
+    stage: Option<InstallStage>,
+    progress: Option<f32>,
     error: Option<String>,
 }
 
@@ -119,8 +122,17 @@ pub fn status() -> UpdateStatus {
         available: s.available.clone(),
         last_checked: s.last_checked,
         installing: s.installing,
+        install_stage: s.stage,
+        progress: s.progress,
         error: s.error.clone(),
     })
+}
+
+fn set_stage(stage: Option<InstallStage>, progress: Option<f32>) {
+    with_state(|s| {
+        s.stage = stage;
+        s.progress = progress;
+    });
 }
 
 fn client() -> Result<reqwest::Client> {
@@ -240,13 +252,27 @@ pub async fn install(data_dir: &Path) -> Result<String> {
         Some(u) => u,
         None => check().await?.context("already up to date")?,
     };
-    let already = with_state(|s| std::mem::replace(&mut s.installing, true));
+    let already = with_state(|s| {
+        let already = std::mem::replace(&mut s.installing, true);
+        if !already {
+            s.stage = Some(InstallStage::Downloading);
+            s.progress = None;
+            s.error = None;
+        }
+        already
+    });
     if already {
         bail!("an update is already being installed");
     }
     let result = install_inner(&update, data_dir).await;
+    // On success the server restarts next; until then it stays "installing".
     with_state(|s| {
+        if result.is_ok() {
+            return;
+        }
         s.installing = false;
+        s.stage = None;
+        s.progress = None;
         if let Err(e) = &result {
             s.error = Some(format!("{e:#}"));
         }
@@ -271,6 +297,9 @@ async fn install_inner(update: &ServerUpdate, data_dir: &Path) -> Result<()> {
     if !res.status().is_success() {
         bail!("download failed: {}", res.status());
     }
+    let total = res.content_length().or(update.size).filter(|&n| n > 0);
+    let mut done: u64 = 0;
+    set_stage(Some(InstallStage::Downloading), total.map(|_| 0.0));
     let mut file = tokio::fs::File::create(&package).await?;
     let mut hasher = Sha256::new();
     let mut body = res.bytes_stream();
@@ -278,9 +307,17 @@ async fn install_inner(update: &ServerUpdate, data_dir: &Path) -> Result<()> {
         let chunk = chunk.context("downloading the update")?;
         hasher.update(&chunk);
         file.write_all(&chunk).await?;
+        done += chunk.len() as u64;
+        if let Some(total) = total {
+            set_stage(
+                Some(InstallStage::Downloading),
+                Some((done as f32 / total as f32).min(1.0)),
+            );
+        }
     }
     file.flush().await?;
     drop(file);
+    set_stage(Some(InstallStage::Installing), None);
     let digest: String = hasher
         .finalize()
         .iter()

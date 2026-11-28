@@ -1,6 +1,8 @@
 // Updates for the desktop app (Tauri updater, signed packages from
 // releases.eptic.ro) and for the server (it checks daily; installing happens
-// from any device on the local network). Nothing installs without a click.
+// from any device on the local network). Nothing installs without a click:
+// while the UI is open it looks again periodically (`startUpdateChecks`) and
+// UpdateBanner tells the user about a new version.
 
 import { api } from "./api/client";
 import type { UpdateStatus } from "./api/gen/UpdateStatus";
@@ -96,3 +98,40 @@ export async function installServerUpdate() {
 }
 
 export const anyUpdate = () => !!updates.app.available || !!updates.server?.available;
+
+const HOUR = 60 * 60 * 1000;
+
+/** Check now, then keep checking while the UI stays open: the desktop app
+ *  asks releases.eptic.ro once a day; the server's status (it checks daily
+ *  itself) is re-read hourly, a cheap local request. */
+export function startUpdateChecks() {
+  void checkAppUpdate();
+  void refreshServerUpdate();
+  setInterval(() => {
+    // Don't disturb an update that's being offered or installed.
+    if (updates.app.phase === "idle" || updates.app.phase === "error") void checkAppUpdate();
+  }, 24 * HOUR);
+  setInterval(() => {
+    if (!updates.serverInstalling) void refreshServerUpdate();
+  }, HOUR);
+}
+
+/** Follow a server install: progress while it downloads, then wait for the
+ *  restarted server to answer with `version`. True once it does. */
+export async function followServerInstall(version: string): Promise<boolean> {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 600; i++) {
+    await sleep(1000);
+    const st = await api.updateStatus().catch(() => null);
+    if (st) {
+      if (st.current_version === version) return true;
+      updates.server = st;
+      if (!st.installing && st.error) {
+        updates.serverInstalling = false;
+        updates.serverError = st.error;
+        return false;
+      }
+    }
+  }
+  return false;
+}

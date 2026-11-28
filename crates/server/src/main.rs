@@ -10,6 +10,7 @@ mod dlna;
 mod hls;
 mod instance;
 mod jobs;
+mod notify;
 mod server;
 mod state;
 mod stream;
@@ -435,6 +436,7 @@ fn daemon(opts: ServerOptions) -> Result<()> {
         server_name: info.name.clone(),
         port: info.port,
         server_args: opts.to_args(),
+        data_dir: data_dir.clone(),
     };
     if let Err(e) = tray::run(cfg, shutdown.clone(), stopped_rx) {
         // E.g. a Linux machine without a desktop session: keep serving.
