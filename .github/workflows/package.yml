@@ -17,8 +17,9 @@
 # "More info → Run anyway".
 #
 # macOS and Windows jobs run on self-hosted runners (matched by the labels
-# every runner gets: `macOS`, `Windows`/`X64`) to save Actions minutes; only
-# the release job uses a GitHub-hosted runner. The actions install Rust, Node
+# every runner gets: `macOS`, `Windows`/`X64`) to save Actions minutes, and so
+# does the release job (on the Windows machine: it needs the GitHub CLI and
+# Git Bash there). The actions install Rust, Node
 # and pnpm. The Mac also needs the Xcode Command Line Tools (codesign,
 # hdiutil, lipo); the Windows machine needs the MSVC build tools, Git Bash on
 # the runner's PATH and Inno Setup 6 (installed with winget if missing).
@@ -212,10 +213,15 @@ jobs:
     name: Draft release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [server-macos, server-windows, client-macos, client-windows]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Windows, X64]
     permissions:
       contents: write
+    defaults:
+      run:
+        shell: bash
     steps:
+      # The runner's work folder persists: don't mix in an earlier release.
+      - run: rm -rf dist
       - uses: actions/download-artifact@v8
         with:
           path: dist
