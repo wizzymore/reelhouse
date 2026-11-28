@@ -95,9 +95,11 @@
 </script>
 <h1>Settings</h1>
 
-<!-- min-w-0: let cards shrink to their column instead of growing with long names. -->
+<!-- min-w-0: let cards shrink to their column instead of growing with long names.
+     Inside, grid-cols-1 (minmax(0, 1fr)) does the same for the cards' own grids:
+     an implicit grid column grows to its widest content (e.g. a long folder name). -->
 <div class="grid grid-cols-[repeat(auto-fit,minmax(min(420px,100%),1fr))] items-start gap-5 *:min-w-0">
-  <Card section class="grid gap-3">
+  <Card section class="grid grid-cols-1 gap-3">
     <h2 class="m-0">Libraries</h2>
     {#each live.libraries as lib (lib.id)}
       <div class="flex flex-wrap items-center gap-2.5 border-b border-line py-2">
@@ -115,7 +117,7 @@
     {/each}
 
     {#if adding}
-      <form class="grid gap-2.5" onsubmit={addLibrary}>
+      <form class="grid grid-cols-1 gap-2.5" onsubmit={addLibrary}>
         <div class="flex flex-wrap gap-2.5">
           <Input class="flex-1" placeholder="Name (e.g. Movies)" bind:value={newName} />
           <Select bind:value={newKind} onchange={() => (kindTouched = true)}>
@@ -138,7 +140,7 @@
     {/if}
   </Card>
 
-  <Card section class="grid gap-3">
+  <Card section class="grid grid-cols-1 gap-3">
     <h2 class="m-0">Server</h2>
     {#if status}
       <form class="flex gap-2.5" onsubmit={(e) => (e.preventDefault(), saveName())}>
@@ -163,7 +165,7 @@
     {/if}
   </Card>
 
-  <Card section class="grid gap-3">
+  <Card section class="grid grid-cols-1 gap-3">
     <h2 class="m-0">This device</h2>
     <DescriptionList>
       {#if isDesktop}
@@ -190,7 +192,7 @@
 
   <UpdatesCard />
 
-  <Card section class="grid gap-3">
+  <Card section class="grid grid-cols-1 gap-3">
     <h2 class="m-0">Tasks</h2>
     {#each live.jobs as job (job.id)}
       <div class="grid gap-1 border-b border-line py-2">
