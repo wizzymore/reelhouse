@@ -195,6 +195,11 @@ progress show under **Continue** on Home.
 Data (database, thumbnails, optimized copies) lives in the platform data directory, e.g.
 `~/Library/Application Support/reelhouse` on macOS.
 
+The database (`reelhouse.db`, SQLite) is migrated on start by the versioned migrations in
+`crates/library/src/migrations.rs` (how to add one is at the top of that file). Before migrating, the server saves
+a copy as `reelhouse.db.backup-v<old version>`. A database written by a newer version is refused, so going back
+to an older release means restoring that backup.
+
 ### Firewall
 
 | Port      | Use                          |

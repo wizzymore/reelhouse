@@ -14,72 +14,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::now;
 
-const SCHEMA: &str = r#"
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-
-CREATE TABLE IF NOT EXISTS settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS libraries (
-    id   INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
-    path TEXT NOT NULL,
-    kind TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS items (
-    id                INTEGER PRIMARY KEY,
-    library_id        INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
-    path              TEXT NOT NULL UNIQUE,
-    kind              TEXT NOT NULL,
-    title             TEXT NOT NULL,
-    year              INTEGER,
-    show_title        TEXT,
-    season            INTEGER,
-    episode           INTEGER,
-    size              INTEGER NOT NULL,
-    mtime             INTEGER NOT NULL,
-    info              TEXT,
-    has_thumb         INTEGER NOT NULL DEFAULT 0,
-    optimized_path    TEXT,
-    optimized_profile TEXT,
-    optimized_size    INTEGER,
-    optimized_info    TEXT,
-    added_at          INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS items_library ON items(library_id);
-CREATE INDEX IF NOT EXISTS items_added ON items(added_at);
-
-CREATE TABLE IF NOT EXISTS progress (
-    item_id    INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
-    position   REAL NOT NULL,
-    watched    INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-
--- Subtitle / audio track last chosen for an item (subtitle -1 = off).
-CREATE TABLE IF NOT EXISTS track_prefs (
-    item_id     INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
-    subtitle    INTEGER,
-    audio_track INTEGER
-);
-
-CREATE TABLE IF NOT EXISTS jobs (
-    id         INTEGER PRIMARY KEY,
-    kind       TEXT NOT NULL,
-    status     TEXT NOT NULL,
-    title      TEXT NOT NULL,
-    item_id    INTEGER,
-    library_id INTEGER,
-    progress   REAL NOT NULL DEFAULT 0,
-    message    TEXT,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-);
-"#;
+/// Per-connection settings; the schema itself is in [`crate::migrations`].
+const CONNECTION_PRAGMAS: &str = "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;";
 
 #[derive(Clone)]
 pub struct Db {
@@ -128,29 +64,6 @@ const ITEM_COLUMNS: &str = "i.id, i.library_id, i.kind, i.title, i.year, i.show_
     p.position, p.watched, p.updated_at, t.item_id, t.subtitle, t.audio_track, \
     i.artist, i.album, i.album_artist, i.track_no, i.disc";
 
-/// Columns added after the first release, as `(name, type)`; added to
-/// existing databases on start.
-const ADDED_ITEM_COLUMNS: &[(&str, &str)] = &[
-    ("artist", "TEXT"),
-    ("album", "TEXT"),
-    ("album_artist", "TEXT"),
-    ("track_no", "INTEGER"),
-    ("disc", "INTEGER"),
-];
-
-fn migrate(conn: &Connection) -> Result<()> {
-    let existing: Vec<String> = conn
-        .prepare("SELECT name FROM pragma_table_info('items')")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    for (name, ty) in ADDED_ITEM_COLUMNS {
-        if !existing.iter().any(|c| c == name) {
-            conn.execute_batch(&format!("ALTER TABLE items ADD COLUMN {name} {ty}"))
-                .with_context(|| format!("adding column items.{name}"))?;
-        }
-    }
-    Ok(())
-}
 const ITEM_FROM: &str =
     "items i LEFT JOIN progress p ON p.item_id = i.id LEFT JOIN track_prefs t ON t.item_id = i.id";
 
@@ -271,18 +184,22 @@ const JOB_COLUMNS: &str =
     "id, kind, status, title, item_id, library_id, progress, message, created_at, updated_at";
 
 impl Db {
+    /// Open (or create) the database and migrate it to the current schema,
+    /// saving a backup next to it first when there's anything to migrate.
+    /// Fails if it was written by a newer version of Reelhouse.
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
-        Self::init(conn)
+        Self::init(conn, Some(path))
+            .with_context(|| format!("opening the database {}", path.display()))
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
-        conn.execute_batch(SCHEMA).context("creating schema")?;
-        migrate(&conn)?;
+    fn init(mut conn: Connection, backup: Option<&Path>) -> Result<Self> {
+        conn.execute_batch(CONNECTION_PRAGMAS)?;
+        crate::migrations::run(&mut conn, backup)?;
         // Jobs that were running when the server stopped will never finish.
         conn.execute(
             "UPDATE jobs SET status = 'failed', message = 'interrupted by server restart' WHERE status IN ('queued', 'running')",

@@ -1,6 +1,7 @@
 //! The media library: SQLite storage, file name parsing and folder scanning.
 
 pub mod db;
+pub mod migrations;
 pub mod names;
 pub mod scan;
 
