@@ -22,7 +22,9 @@
 # and pnpm. The Mac also needs the Xcode Command Line Tools (codesign,
 # hdiutil, lipo); the Windows machine needs the MSVC build tools, Git Bash on
 # the runner's PATH and Inno Setup 6 (installed with winget if missing).
-# Each machine runs its jobs one at a time.
+# Each machine runs its jobs one at a time. No `cache: pnpm`: pnpm's store
+# stays on the machines anyway, and restoring it on Windows fails (Git's tar
+# can't create the store's symlinks).
 #
 # Speed: tests run in ci.yml (on every push to master), not here. ci.yml also
 # saves the build caches these jobs restore (caches saved by a tag build can't
@@ -64,7 +66,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
-          cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -101,7 +102,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
-          cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -134,7 +134,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
-          cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -174,7 +173,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: lts/*
-          cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
