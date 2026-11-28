@@ -53,6 +53,8 @@ jobs:
         with:
           shared-key: server-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
+          # Self-hosted: don't delete the machine's rustup/cargo binaries.
+          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Test
         if: matrix.label == 'arm64' # tests run natively
@@ -74,6 +76,8 @@ jobs:
         with:
           shared-key: server-windows
           save-if: ${{ github.ref == 'refs/heads/master' }}
+          # Self-hosted: don't delete the machine's rustup/cargo binaries.
+          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Test
         run: cargo test --workspace
@@ -97,6 +101,8 @@ jobs:
           workspaces: client/src-tauri
           shared-key: client-macos
           save-if: ${{ github.ref == 'refs/heads/master' }}
+          # Self-hosted: don't delete the machine's rustup/cargo binaries.
+          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Build
         run: pnpm --filter reelhouse-client tauri build --target universal-apple-darwin --no-bundle
@@ -116,6 +122,8 @@ jobs:
           workspaces: client/src-tauri
           shared-key: client-windows
           save-if: ${{ github.ref == 'refs/heads/master' }}
+          # Self-hosted: don't delete the machine's rustup/cargo binaries.
+          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Build
         shell: bash

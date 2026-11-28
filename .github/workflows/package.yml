@@ -73,6 +73,8 @@ jobs:
         with:
           shared-key: server-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
+          # Self-hosted: don't delete the machine's rustup/cargo binaries.
+          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Build app, dmg and CLI (with ffmpeg)
         run: scripts/bundle-macos-server.sh --target ${{ matrix.target }} --with-ffmpeg --dmg
@@ -107,6 +109,8 @@ jobs:
         with:
           shared-key: server-windows
           save-if: ${{ github.ref == 'refs/heads/master' }}
+          # Self-hosted: don't delete the machine's rustup/cargo binaries.
+          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Install Inno Setup
         shell: pwsh
@@ -142,6 +146,8 @@ jobs:
           workspaces: client/src-tauri
           shared-key: client-macos
           save-if: ${{ github.ref == 'refs/heads/master' }}
+          # Self-hosted: don't delete the machine's rustup/cargo binaries.
+          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Build app, dmg and signed update package
         env:
@@ -179,6 +185,8 @@ jobs:
           workspaces: client/src-tauri
           shared-key: client-windows
           save-if: ${{ github.ref == 'refs/heads/master' }}
+          # Self-hosted: don't delete the machine's rustup/cargo binaries.
+          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Build installers and signed update packages
         env:
