@@ -15,6 +15,16 @@ async fn discover_servers(timeout_ms: Option<u64>) -> Result<Vec<DiscoveredServe
         .map_err(|e| e.to_string())
 }
 
+/// No webview right-click menu (Back, Reload, Inspect…), which feels out of
+/// place in an app. Text fields keep theirs for cut, copy and paste.
+const NO_CONTEXT_MENU: &str = r#"
+window.addEventListener("contextmenu", (e) => {
+  const t = e.target;
+  if (t instanceof Element && t.closest("input, textarea, [contenteditable]:not([contenteditable=false])")) return;
+  e.preventDefault();
+}, { capture: true });
+"#;
+
 pub fn run() {
     tauri::Builder::default()
         .runtime(tauri_runtime_wry::Wry::default())
@@ -28,6 +38,7 @@ pub fn run() {
                 .title("Reelhouse")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(720.0, 480.0)
+                .initialization_script(NO_CONTEXT_MENU)
                 .build()?;
             Ok(())
         })
