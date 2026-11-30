@@ -189,7 +189,7 @@ every update signed with a new one.
 
 ### Release packages (GitHub Actions)
 
-`.github/workflows/package.yml` builds installable packages for **macOS and Windows** (Linux later). Run it from
+`.github/workflows/package.yml` builds installable packages for **macOS, Windows and Arch Linux**. Run it from
 the Actions tab (**Package → Run workflow**) to get them as run artifacts, or push a tag (`git tag v0.2.0 && git
 push origin v0.2.0`) to also get a **draft GitHub Release** with all of them:
 
@@ -201,6 +201,8 @@ push origin v0.2.0`) to also get a **draft GitHub Release** with all of them:
 | `Reelhouse-Server-<v>-windows-x64-setup.exe`                 | Installer with the same contents (see above)                |
 | `Reelhouse_<v>-macos-universal.dmg`                          | Desktop app (Apple Silicon + Intel)                         |
 | `Reelhouse_<v>_x64_en-US.msi`, `Reelhouse_<v>_x64-setup.exe` | Desktop app installers for Windows                          |
+| `reelhouse-server-<v>-1-x86_64.pkg.tar.zst`                  | Arch server package (uses the system's ffmpeg)              |
+| `reelhouse-<v>-1-x86_64.pkg.tar.zst`                         | Arch desktop app package                                    |
 
 The server packages need nothing else installed. Windows binaries link the C runtime statically (no Visual C++
 Redistributable needed); the Windows desktop installer sets up WebView2 if missing. HEVC playback in the Windows

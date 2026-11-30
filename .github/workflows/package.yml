@@ -1,5 +1,5 @@
-# Build installable packages of the server and the desktop client for macOS
-# and Windows. Linux comes later.
+# Build installable packages of the server and the desktop client for macOS,
+# Windows and Arch Linux.
 #
 # - Manually (Actions tab → Package → Run workflow): packages are attached to
 #   the run as artifacts.
@@ -23,7 +23,10 @@
 # and pnpm. The Mac also needs the Xcode Command Line Tools (codesign,
 # hdiutil, lipo); the Windows machine needs the MSVC build tools, Git Bash on
 # the runner's PATH and Inno Setup 6 (installed with winget if missing).
-# Each machine runs its jobs one at a time. No `cache: pnpm`: pnpm's store
+# The Arch packages build on a self-hosted Linux runner (labels `Linux`, `X64`)
+# running Arch or a derivative, with makepkg, rustup or rust, and the client's
+# build dependencies (webkit2gtk-4.1, gtk3) installed; the workflow sets up
+# Node and pnpm. Each machine runs its jobs one at a time. No `cache: pnpm`: pnpm's store
 # stays on the machines anyway, and restoring it on Windows fails (Git's tar
 # can't create the store's symlinks).
 #
@@ -206,10 +209,35 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  arch:
+    name: Arch Linux packages
+    runs-on: [self-hosted, Linux, X64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+      - name: Build the server and desktop app packages
+        run: |
+          # The runner's work folder persists: don't mix in an earlier build.
+          rm -rf dist && mkdir dist
+          for pkg in arch arch-client; do
+            (cd "packaging/linux/$pkg" && rm -f ./*.pkg.tar.zst &&
+              makepkg -f --noconfirm --config "$GITHUB_WORKSPACE/packaging/linux/makepkg-release.conf")
+            mv "packaging/linux/$pkg"/*.pkg.tar.zst dist/
+          done
+          ls -la dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arch
+          path: dist/*
+          if-no-files-found: error
+
   release:
     name: Draft release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [server-macos, server-windows, client-macos, client-windows]
+    needs: [server-macos, server-windows, client-macos, client-windows, arch]
     runs-on: [self-hosted, Windows, X64]
     permissions:
       contents: write
