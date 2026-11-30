@@ -17,6 +17,10 @@ async fn discover_servers(timeout_ms: Option<u64>) -> Result<Vec<DiscoveredServe
 
 /// No webview right-click menu (Back, Reload, Inspect…), which feels out of
 /// place in an app. Text fields keep theirs for cut, copy and paste.
+///
+/// Development builds (`pnpm client:dev`) and release builds with the
+/// `devtools` feature keep the menu, for its **Inspect Element**.
+const DEVTOOLS: bool = cfg!(any(debug_assertions, feature = "devtools"));
 const NO_CONTEXT_MENU: &str = r#"
 window.addEventListener("contextmenu", (e) => {
   const t = e.target;
@@ -34,12 +38,14 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![discover_servers])
         .setup(|app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+            let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Reelhouse")
                 .inner_size(1280.0, 800.0)
-                .min_inner_size(720.0, 480.0)
-                .initialization_script(NO_CONTEXT_MENU)
-                .build()?;
+                .min_inner_size(720.0, 480.0);
+            if !DEVTOOLS {
+                window = window.initialization_script(NO_CONTEXT_MENU);
+            }
+            window.build()?;
             Ok(())
         })
         .run(tauri::generate_context!())
