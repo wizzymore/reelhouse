@@ -10,6 +10,13 @@
     refreshServerUpdate,
     updates,
   } from "../updates.svelte";
+  import type { UpdatesOff } from "../api/gen/UpdatesOff";
+
+  const offLabel: Record<UpdatesOff, string> = {
+    development: "Self-update off (development build)",
+    platform: "Updated by your package manager",
+    disabled: "Self-update off",
+  };
 
   let checkingServer = $state(false);
 
@@ -118,7 +125,7 @@
         <span class="text-muted">{updates.server.current_version}</span>
         <div class="flex-1"></div>
         {#if !updates.server.enabled}
-          <span class="text-sm text-muted">Self-update off (development build)</span>
+          <span class="text-sm text-muted">{offLabel[updates.server.off ?? "disabled"]}</span>
         {:else if updates.serverInstalling || updates.server.installing}
           {@render busy(
             updates.server?.install_stage === "downloading"

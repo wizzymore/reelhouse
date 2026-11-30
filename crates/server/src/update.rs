@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use api_types::{InstallStage, ServerUpdate, UpdateStatus};
+use api_types::{InstallStage, ServerUpdate, UpdateStatus, UpdatesOff};
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
@@ -105,19 +105,25 @@ pub fn install_location() -> Option<Install> {
 /// Updates are off for development builds (run from a cargo `target/`
 /// folder), on platforms without packages, and with REELHOUSE_DISABLE_UPDATES.
 pub fn enabled() -> bool {
-    if platform().is_none() || std::env::var_os("REELHOUSE_DISABLE_UPDATES").is_some() {
-        return false;
-    }
+    off_reason().is_none()
+}
+
+/// Why updates are off, if they are.
+pub fn off_reason() -> Option<UpdatesOff> {
+    let in_target = |p: &Path| p.components().any(|c| c.as_os_str() == "target");
     match install_location() {
-        Some(Install::Dir(dir)) => !dir.components().any(|c| c.as_os_str() == "target"),
-        Some(Install::App(app)) => !app.components().any(|c| c.as_os_str() == "target"),
-        None => false,
+        Some(Install::Dir(p) | Install::App(p)) if in_target(&p) => Some(UpdatesOff::Development),
+        _ if platform().is_none() => Some(UpdatesOff::Platform),
+        _ if std::env::var_os("REELHOUSE_DISABLE_UPDATES").is_some() => Some(UpdatesOff::Disabled),
+        None => Some(UpdatesOff::Platform),
+        Some(_) => None,
     }
 }
 
 pub fn status() -> UpdateStatus {
     with_state(|s| UpdateStatus {
         enabled: enabled(),
+        off: off_reason(),
         current_version: VERSION.into(),
         available: s.available.clone(),
         last_checked: s.last_checked,

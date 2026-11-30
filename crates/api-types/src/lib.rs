@@ -665,6 +665,8 @@ pub struct ServerUpdate {
 pub struct UpdateStatus {
     /// False for development builds and platforms without packages.
     pub enabled: bool,
+    /// Why self-update is off (null when it's on).
+    pub off: Option<UpdatesOff>,
     pub current_version: String,
     pub available: Option<ServerUpdate>,
     /// Unix seconds of the last successful check.
@@ -678,6 +680,20 @@ pub struct UpdateStatus {
     /// size is unknown.
     pub progress: Option<f32>,
     pub error: Option<String>,
+}
+
+/// Why the server doesn't update itself.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum UpdatesOff {
+    /// Run from a cargo `target/` folder.
+    Development,
+    /// No update packages for this platform (e.g. Linux: updated by its
+    /// package manager).
+    Platform,
+    /// Turned off with REELHOUSE_DISABLE_UPDATES.
+    Disabled,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]

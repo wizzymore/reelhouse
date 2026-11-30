@@ -245,10 +245,13 @@ fn main() -> Result<()> {
 /// `reelhouse-server update [--check]`: through the running background
 /// server if there is one (it restarts itself), else directly.
 fn update_command(opts: &ServerOptions, check_only: bool) -> Result<()> {
-    if !update::enabled() {
-        anyhow::bail!(
-            "self-update is disabled for this build (development build, or no packages for this platform)"
-        );
+    if let Some(off) = update::off_reason() {
+        anyhow::bail!(match off {
+            api_types::UpdatesOff::Development => "self-update is off for development builds",
+            api_types::UpdatesOff::Platform =>
+                "self-update is off on this platform: update with your package manager",
+            api_types::UpdatesOff::Disabled => "self-update is off (REELHOUSE_DISABLE_UPDATES)",
+        });
     }
     if let Some((port, _)) = instance::running(opts) {
         let status = instance::update_check(port)?;

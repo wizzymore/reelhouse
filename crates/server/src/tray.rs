@@ -439,6 +439,7 @@ mod tests {
     ) -> UpdateStatus {
         UpdateStatus {
             enabled: true,
+            off: None,
             current_version: "0.1.5".into(),
             available: Some(api_types::ServerUpdate {
                 version: "0.1.6".into(),
