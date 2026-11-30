@@ -107,7 +107,28 @@ removes the login item but keeps the library and settings (`%APPDATA%\reelhouse`
 item use `reelhouse-launcher.exe` instead, which starts it without a terminal window (or opens the web UI when
 it's already running). All ffmpeg/ffprobe processes are started with `CREATE_NO_WINDOW` (`media::command`).
 
-### Optional: Arch Linux packages
+### Arch Linux: install from the Reelhouse repository
+
+Every release is also a pacman repository (`reelhouse.db` next to the packages), and GitHub's
+`releases/latest/download` address always points at the latest _published_ release. Add it to
+`/etc/pacman.conf` once:
+
+```ini
+[reelhouse]
+SigLevel = Optional TrustAll
+Server = https://github.com/wizzymore/reelhouse/releases/latest/download
+```
+
+```sh
+sudo pacman -Sy reelhouse-server reelhouse   # install
+sudo pacman -Syu                             # upgrade, along with the rest of the system
+reelhouse-server restart                     # after an upgrade: run the new server
+```
+
+The packages aren't signed (hence `SigLevel = Optional TrustAll`): pacman trusts what it downloads over HTTPS
+from GitHub. A copy built from a checkout (below) is replaced by the repository's once that has a newer version.
+
+### Optional: Arch Linux packages from a checkout
 
 `packaging/linux/` has a `PKGBUILD` for the server and one for the desktop app. They build from this checkout
 (not from a release download), so clone the repository first. Besides `base-devel` you need Rust (`cargo`), and
@@ -160,8 +181,9 @@ serves the latest _published_ GitHub release of this repo). Nothing installs wit
 - **Desktop app**: Tauri's updater with signed packages. Settings shows **Install & restart** when there's a
   newer version. The public key is in `client/src-tauri/tauri.conf.json`; CI signs with the
   `TAURI_SIGNING_PRIVATE_KEY` secret.
-- **Linux**: neither updates itself. Install a newer Arch package from the release (or rebuild it, above) with
-  `pacman -U`.
+- **Linux**: neither updates itself: pacman owns the installed files. With the Reelhouse repository in
+  `pacman.conf` (above), `sudo pacman -Syu` upgrades both; otherwise install a newer Arch package from the
+  release (or rebuild it) with `pacman -U`.
 
 #### The updater signing key
 
@@ -203,6 +225,7 @@ push origin v0.2.0`) to also get a **draft GitHub Release** with all of them:
 | `Reelhouse_<v>_x64_en-US.msi`, `Reelhouse_<v>_x64-setup.exe` | Desktop app installers for Windows                          |
 | `reelhouse-server-<v>-1-x86_64.pkg.tar.zst`                  | Arch server package (uses the system's ffmpeg)              |
 | `reelhouse-<v>-1-x86_64.pkg.tar.zst`                         | Arch desktop app package                                    |
+| `reelhouse.db`, `reelhouse.files`                            | pacman repository database for the two Arch packages        |
 
 The server packages need nothing else installed. Windows binaries link the C runtime statically (no Visual C++
 Redistributable needed); the Windows desktop installer sets up WebView2 if missing. HEVC playback in the Windows
