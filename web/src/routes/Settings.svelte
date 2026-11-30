@@ -18,11 +18,12 @@
   let newName = $state("");
   let newKind = $state<LibraryKind>("movies");
   let newPath = $state("");
-  /** Type guessed from the chosen folder; applied until the user picks one. */
+  /** Type guessed from the chosen folder; applied until the user picks one.
+   *  Without a guess it's back to the default, not the last folder's guess. */
   let suggested = $state<LibraryKind | null>(null);
   let kindTouched = $state(false);
   $effect(() => {
-    if (suggested && !kindTouched) newKind = suggested;
+    if (!kindTouched) newKind = suggested ?? "movies";
   });
 
   const kinds: [LibraryKind, string][] = [

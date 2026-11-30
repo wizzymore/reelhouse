@@ -63,11 +63,43 @@ fn walk(root: &Path, music: bool) -> Vec<Found> {
         .collect()
 }
 
+/// The library type a folder's name stands for (`Movies`, `TV Shows`, …).
+fn kind_named(name: &str) -> Option<LibraryKind> {
+    let n: String = name
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+    Some(match n.as_str() {
+        "movies" | "movie" | "films" | "film" => LibraryKind::Movies,
+        "tv" | "tvshows" | "tvseries" | "shows" | "series" => LibraryKind::Shows,
+        "music" => LibraryKind::Music,
+        "audiobooks" | "audiobook" | "books" => LibraryKind::Audiobooks,
+        _ => return None,
+    })
+}
+
 /// Guess a folder's library type from up to a few thousand file names:
 /// audio → music (audiobooks if there are `.m4b` files or the folder is
 /// named like it), video → shows when most
 /// names look like episodes (`S01E02`, `1x02`), else movies.
+///
+/// No guess for a folder that holds folders named for different types
+/// (`Videos/Movies` + `Videos/TV Shows`): it's the parent of libraries, and
+/// whichever of them has the most files says nothing about the folder.
 pub fn suggest_kind(root: &Path) -> Option<LibraryKind> {
+    let mut named: Vec<LibraryKind> = Vec::new();
+    for e in std::fs::read_dir(root).into_iter().flatten().filter_map(Result::ok) {
+        if e.file_type().is_ok_and(|t| t.is_dir())
+            && let Some(k) = kind_named(&e.file_name().to_string_lossy())
+            && !named.contains(&k)
+        {
+            named.push(k);
+        }
+    }
+    if named.len() > 1 {
+        return None;
+    }
     let (mut episodes, mut movies, mut audio, mut books) = (0usize, 0usize, 0usize, 0usize);
     for e in WalkDir::new(root)
         .max_depth(5)
@@ -690,6 +722,22 @@ fn track_from_path(root: &Path, path: &Path) -> TrackNames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_kind_suggested_for_a_folder_of_libraries() {
+        let root = std::env::temp_dir().join(format!("reelhouse-suggest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let show = root.join("TV Shows/Show/Season 1");
+        std::fs::create_dir_all(&show).unwrap();
+        std::fs::create_dir_all(root.join("Movies")).unwrap();
+        std::fs::write(show.join("Show S01E01.mkv"), b"").unwrap();
+        std::fs::write(show.join("Show S01E02.mkv"), b"").unwrap();
+        let parent = suggest_kind(&root);
+        let shows = suggest_kind(&root.join("TV Shows"));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(parent, None);
+        assert_eq!(shows, Some(LibraryKind::Shows));
+    }
 
     #[test]
     fn track_names_from_folders() {
