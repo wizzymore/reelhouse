@@ -23,4 +23,16 @@ for tool in ffmpeg ffprobe; do
   unzip -q -o "$tmp/$tool.zip" -d "$tmp/$tool"
   install -m 755 "$tmp/$tool/$tool" "$dest/$tool"
 done
-"$dest/ffmpeg" -hide_banner -version | head -1
+# The runner may be the other architecture (Intel runners cross-build for
+# Apple Silicon), so check the binaries' architecture rather than run them,
+# and run them only when they're native.
+want=$arch; [ "$arch" = amd64 ] && want=x86_64
+for tool in ffmpeg ffprobe; do
+  archs=$(lipo -archs "$dest/$tool")
+  case " $archs " in *" $want "*) ;; *) echo "$tool is $archs, expected $want" >&2; exit 1 ;; esac
+done
+if [ "$(uname -m)" = "$want" ]; then
+  "$dest/ffmpeg" -hide_banner -version | head -1
+else
+  echo "ffmpeg, ffprobe: $want (not run: host is $(uname -m))"
+fi
