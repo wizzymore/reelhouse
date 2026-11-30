@@ -10,8 +10,8 @@
 # rebuilding this package. The library and settings (~/.local/share/reelhouse) survive uninstalling.
 
 pkgname=reelhouse-server
-pkgver=0.1.8
-pkgrel=9
+pkgver=0.1.9
+pkgrel=1
 pkgdesc='Local-network media server (movies, TV, music, audiobooks) with a web UI and DLNA'
 arch=('x86_64' 'aarch64')
 license=('custom')

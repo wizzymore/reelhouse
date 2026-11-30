@@ -8,8 +8,8 @@
 # AppImages on Linux, so this copy is upgraded by rebuilding the package.
 
 pkgname=reelhouse
-pkgver=0.1.8
-pkgrel=9
+pkgver=0.1.9
+pkgrel=1
 pkgdesc='Desktop app for Reelhouse, the local-network media server'
 arch=('x86_64' 'aarch64')
 license=('custom')
