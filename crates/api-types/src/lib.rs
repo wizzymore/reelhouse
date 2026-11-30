@@ -129,6 +129,11 @@ pub struct VideoInfo {
     pub bit_depth: Option<u32>,
     pub hdr: bool,
     pub frame_rate: Option<f64>,
+    /// Transfer characteristics as ffprobe names them: `smpte2084` (PQ,
+    /// HDR10) or `arib-std-b67` (HLG) for HDR. Missing for files probed by
+    /// older versions; HDR without it is taken as PQ.
+    #[serde(default)]
+    pub transfer: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq)]

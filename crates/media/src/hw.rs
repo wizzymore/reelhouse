@@ -13,7 +13,27 @@ pub struct Encoders {
     pub backend: String,
     /// Encoders that passed a test encode (hardware) or are listed (software).
     pub working: BTreeSet<String>,
+    /// Hardware encoders that also passed a 10-bit test encode, so they can
+    /// keep HDR (software encoders handle 10-bit by themselves).
+    pub ten_bit: BTreeSet<String>,
+    /// How HDR video is turned into SDR when it can't stay HDR.
+    pub tonemap: ToneMapper,
 }
+
+/// HDR → SDR conversion available on this machine.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToneMapper {
+    /// No tone mapping: HDR is squeezed into 8-bit SDR and looks washed out.
+    #[default]
+    None,
+    /// `zscale` + `tonemap` on the CPU: real time up to about 1080p.
+    Cpu,
+    /// `libplacebo` on the GPU (Vulkan): real time at 4K.
+    Gpu,
+}
+
+/// 10-bit capable hardware encoders worth testing (HDR is kept in AV1).
+const TEN_BIT_CANDIDATES: &[&str] = &["av1_nvenc", "av1_qsv", "av1_vaapi"];
 
 /// Hardware encoders in order of preference, per backend.
 const HW_BACKENDS: &[(&str, &[&str])] = &[
@@ -64,8 +84,29 @@ impl Encoders {
                 }
             }
         }
-        tracing::info!(%backend, ?working, "video encoders");
-        Self { backend, working }
+        let mut ten_bit = BTreeSet::new();
+        for enc in TEN_BIT_CANDIDATES.iter().filter(|e| working.contains(**e)) {
+            if test_encode_10bit(enc).await {
+                ten_bit.insert(enc.to_string());
+            }
+        }
+        let tonemap = detect_tonemap().await;
+        tracing::info!(%backend, ?working, ?ten_bit, ?tonemap, "video encoders");
+        Self {
+            backend,
+            working,
+            ten_bit,
+            tonemap,
+        }
+    }
+
+    /// Whether `encoder` can write 10-bit video (and so keep HDR).
+    pub fn can_10bit(&self, encoder: &str) -> bool {
+        if is_hw_encoder(encoder) {
+            self.ten_bit.contains(encoder)
+        } else {
+            matches!(encoder, "libsvtav1" | "libaom-av1" | "libvpx-vp9")
+        }
     }
 
     /// Best encoder for a target codec (`h264`, `av1`, `vp9`), hardware first.
@@ -210,6 +251,52 @@ async fn test_encode(encoder: &str) -> bool {
     )
 }
 
+/// 10-bit (P010) test encode: proves the encoder can keep HDR.
+async fn test_encode_10bit(encoder: &str) -> bool {
+    let mut cmd = crate::command("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    if encoder.ends_with("vaapi") {
+        cmd.args(["-vaapi_device", VAAPI_DEVICE]);
+    }
+    cmd.args(["-f", "lavfi", "-i", "color=black:s=256x256:d=0.2"]);
+    if encoder.ends_with("vaapi") {
+        cmd.args(["-vf", "format=p010,hwupload"]);
+    } else {
+        cmd.args(["-pix_fmt", "p010le"]);
+    }
+    cmd.args(["-frames:v", "2", "-c:v", encoder, "-f", "null", "-"]);
+    cmd.kill_on_drop(true);
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await,
+        Ok(Ok(out)) if out.status.success()
+    )
+}
+
+/// The best working tone mapper: `libplacebo` if a test frame goes through
+/// it (the filter can be listed while Vulkan doesn't work), else `zscale`.
+async fn detect_tonemap() -> ToneMapper {
+    let filters = list_names("-filters").await;
+    if filters.contains("libplacebo") {
+        let mut cmd = crate::command("ffmpeg");
+        cmd.args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("color=black:s=256x256:d=0.2,format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc")
+            .args(["-vf", &crate::ffmpeg::libplacebo_tonemap(None, "yuv420p")])
+            .args(["-frames:v", "2", "-f", "null", "-"])
+            .kill_on_drop(true);
+        if matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await,
+            Ok(Ok(out)) if out.status.success()
+        ) {
+            return ToneMapper::Gpu;
+        }
+    }
+    if filters.contains("zscale") && filters.contains("tonemap") {
+        ToneMapper::Cpu
+    } else {
+        ToneMapper::None
+    }
+}
+
 pub async fn ffmpeg_version() -> Option<String> {
     let out = crate::command("ffmpeg")
         .arg("-version")
@@ -220,4 +307,73 @@ pub async fn ffmpeg_version() -> Option<String> {
         .lines()
         .next()
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What this machine's ffmpeg and GPU can do. Needs ffmpeg, so it only
+    /// runs on request: `cargo test -p media -- --ignored --nocapture detect`.
+    #[tokio::test]
+    #[ignore]
+    async fn detect_on_this_machine() {
+        let enc = Encoders::detect("auto").await;
+        println!("backend {} · working {:?}", enc.backend, enc.working);
+        println!("10-bit {:?} · tone mapping {:?}", enc.ten_bit, enc.tonemap);
+    }
+}
+
+#[cfg(test)]
+mod hdr_commands {
+    use std::path::Path;
+
+    use super::*;
+    use crate::decide::{Hdr, hdr_for};
+    use crate::ffmpeg::{StreamOutput, stream_args};
+
+    /// Prints the live-stream ffmpeg command for each way an HDR file can
+    /// be encoded here, to run by hand: `REELHOUSE_HDR_FILE=x.mkv cargo test
+    /// -p media -- --ignored --nocapture hdr_commands`.
+    #[tokio::test]
+    #[ignore]
+    async fn print() {
+        let file = std::env::var("REELHOUSE_HDR_FILE").expect("REELHOUSE_HDR_FILE");
+        let info = crate::probe(Path::new(&file)).await.expect("probe");
+        let enc = Encoders::detect("auto").await;
+        for (codec, scale) in [("av1", None), ("h264", None), ("h264", Some(1080))] {
+            let encoder = enc.video_encoder(codec).unwrap().to_string();
+            let hdr = hdr_for(&info, codec, &encoder, &enc);
+            let plan = crate::Plan {
+                audio_only: false,
+                mode: api_types::PlaybackMode::Transcode,
+                container: "mp4".into(),
+                video: crate::StreamAction::Encode {
+                    codec: codec.into(),
+                    encoder,
+                },
+                audio: None,
+                video_codec: codec.into(),
+                audio_codec: String::new(),
+                audio_track: 0,
+                scale_height: scale,
+                hdr,
+                reason: String::new(),
+            };
+            let a = stream_args(
+                Path::new(&file),
+                0.0,
+                None,
+                &plan,
+                &info,
+                StreamOutput::Pipe,
+            );
+            assert_ne!(
+                hdr,
+                Hdr::None,
+                "{file} isn't HDR, or nothing here handles HDR"
+            );
+            println!("CMD {codec} {scale:?} {hdr:?}\t{}", a.join("\t"));
+        }
+    }
 }

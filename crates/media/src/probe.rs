@@ -267,6 +267,7 @@ fn parse_output(out: &Output, extension: &str) -> MediaInfo {
                     bit_depth,
                     hdr,
                     frame_rate: s.avg_frame_rate.as_deref().and_then(parse_rate),
+                    transfer: s.color_transfer.clone(),
                 });
             }
             "audio" => info.audio_tracks.push(AudioTrack {

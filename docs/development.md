@@ -128,6 +128,13 @@ gets what the browser reads ahead, ~2 s in Chrome). Others get a progressive str
 buffered or already produced stays in the stream; further away, the stream restarts. HLS sessions are keyed by
 URL and stopped after 60 s idle.
 
+**HDR.** When an HDR video has to be encoded, it stays HDR as 10-bit AV1 if the player decodes AV1 and a
+hardware AV1 encoder passed a 10-bit test at startup (colour tags written explicitly, PQ or HLG). Otherwise it
+is tone-mapped to SDR (BT.709): on the GPU with libplacebo (Vulkan, BT.2390) if a test frame goes through it,
+else on the CPU with zscale, capped at 1080p to stay real time. `decide::hdr_for` makes the choice, both when
+deciding and when a stream URL is turned back into a plan. To see what a machine supports:
+`cargo test -p media -- --ignored --nocapture detect`.
+
 **Optimize** (per item) writes a browser-friendly copy in the background so later playback is always direct:
 H.264/AAC MP4 or AV1/Opus WebM.
 
@@ -141,6 +148,7 @@ Playback position and subtitle choices on a TV are the TV's own, not synced with
 ## Not done yet
 
 - No authentication (see the README's limitations).
-- Image subtitles (PGS/VobSub) need burn-in; HDR transcodes have no tone mapping.
+- Image subtitles (PGS/VobSub) need burn-in. Dolby Vision and HDR10+ dynamic metadata are dropped when
+  transcoding (they play as HDR10).
 - No trickplay previews on the seek bar.
 - Renaming the server updates the API immediately; mDNS picks the new name up on restart.

@@ -5,8 +5,8 @@ use std::path::Path;
 
 use api_types::{MediaInfo, OptimizeProfile};
 
-use crate::decide::{Plan, StreamAction};
-use crate::hw::{Encoders, VAAPI_DEVICE, is_hw_encoder};
+use crate::decide::{Hdr, Plan, StreamAction};
+use crate::hw::{Encoders, ToneMapper, VAAPI_DEVICE, is_hw_encoder};
 
 fn s(v: &str) -> String {
     v.to_string()
@@ -38,35 +38,113 @@ fn pre_input_args(video: &StreamAction) -> Vec<String> {
     }
 }
 
-fn video_encode_args(
-    encoder: &str,
-    out_height: u32,
+/// HDR (PQ or HLG) → SDR BT.709 on the GPU with libplacebo (Vulkan): the
+/// BT.2390 curve, as mpv uses. libplacebo opens its own Vulkan device and
+/// hands back frames in `format`, so any encoder can take them. `scale`:
+/// output `(width, height)`.
+pub fn libplacebo_tonemap(scale: Option<(u32, u32)>, format: &str) -> String {
+    let size = scale.map_or(String::new(), |(w, h)| format!("w={w}:h={h}:"));
+    format!(
+        "libplacebo={size}tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:\
+         color_trc=bt709:range=tv:format={format}"
+    )
+}
+
+/// HDR → SDR BT.709 on the CPU (zscale), for video: like
+/// [`TONEMAP_TO_SDR`] but limited range, as video players expect.
+const TONEMAP_VIDEO_CPU: &str = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
+     tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p";
+
+/// The video stream's shape for [`video_encode_args`].
+struct VideoOut<'a> {
+    /// Source width and height.
+    src: (u32, u32),
+    /// Downscale to this height.
     scale: Option<u32>,
     ten_bit_src: bool,
-) -> Vec<String> {
-    let mut a = Vec::new();
+    hdr: Hdr,
+    /// The source's transfer (`smpte2084`, `arib-std-b67`), for [`Hdr::Keep`].
+    transfer: Option<&'a str>,
+}
 
-    // Filters: optional downscale, then a pixel format every encoder accepts.
-    let mut vf = Vec::new();
-    if let Some(h) = scale {
-        vf.push(format!("scale=-2:{h}"));
+impl VideoOut<'_> {
+    fn of(info: &MediaInfo, scale: Option<u32>, hdr: Hdr) -> VideoOut<'_> {
+        let v = info.video.as_ref();
+        VideoOut {
+            src: v.map_or((0, 0), |v| (v.width, v.height)),
+            scale,
+            ten_bit_src: v.is_some_and(|v| v.bit_depth.unwrap_or(8) > 8),
+            hdr,
+            transfer: v.and_then(|v| v.transfer.as_deref()),
+        }
     }
-    if encoder.ends_with("vaapi") {
-        vf.push(s("format=nv12"));
+
+    fn height(&self) -> u32 {
+        self.scale.unwrap_or(self.src.1)
+    }
+
+    /// Output size when scaling, with an even width that keeps the aspect.
+    fn scaled(&self) -> Option<(u32, u32)> {
+        let h = self.scale?;
+        let (w0, h0) = self.src;
+        let w = (w0 * h).checked_div(h0).unwrap_or(h * 16 / 9);
+        Some(((w + 1) & !1, h))
+    }
+}
+
+fn video_encode_args(encoder: &str, out: &VideoOut) -> Vec<String> {
+    let mut a = Vec::new();
+    let hw = is_hw_encoder(encoder);
+    let vaapi = encoder.ends_with("vaapi");
+
+    // Filters: downscale and HDR handling, then a pixel format the encoder
+    // accepts (uploaded to the GPU for VAAPI).
+    let mut vf = Vec::new();
+    let sdr_format = if hw { "nv12" } else { "yuv420p" };
+    match out.hdr {
+        Hdr::ToneMap(ToneMapper::Gpu) => {
+            // libplacebo scales too, on the GPU, and returns the final format.
+            vf.push(libplacebo_tonemap(out.scaled(), sdr_format));
+        }
+        Hdr::ToneMap(_) => {
+            if let Some(h) = out.scale {
+                vf.push(format!("scale=-2:{h}"));
+            }
+            vf.push(s(TONEMAP_VIDEO_CPU));
+            if hw {
+                vf.push(s("format=nv12"));
+            }
+        }
+        Hdr::Keep => {
+            if let Some(h) = out.scale {
+                vf.push(format!("scale=-2:{h}"));
+            }
+            vf.push(s(if vaapi {
+                "format=p010"
+            } else if hw {
+                "format=p010le"
+            } else {
+                "format=yuv420p10le"
+            }));
+        }
+        Hdr::None => {
+            if let Some(h) = out.scale {
+                vf.push(format!("scale=-2:{h}"));
+            }
+            if vaapi || hw || out.ten_bit_src || encoder == "libx264" {
+                vf.push(format!("format={sdr_format}"));
+            }
+        }
+    }
+    if vaapi {
         vf.push(s("hwupload"));
-    } else if is_hw_encoder(encoder) || ten_bit_src || encoder == "libx264" {
-        vf.push(s(if is_hw_encoder(encoder) {
-            "format=nv12"
-        } else {
-            "format=yuv420p"
-        }));
     }
     if !vf.is_empty() {
         a.extend([s("-vf"), vf.join(",")]);
     }
 
     a.extend([s("-c:v"), s(encoder)]);
-    let br = target_bitrate(out_height);
+    let br = target_bitrate(out.height());
     match encoder {
         "libx264" => a.extend(["-preset", "veryfast", "-crf", "18", "-tune", "film"].map(s)),
         "libvpx-vp9" => a.extend(
@@ -102,6 +180,37 @@ fn video_encode_args(
         e if e.ends_with("qsv") => a.extend([s("-global_quality"), s("21"), s("-b:v"), s(br)]),
         e if e.ends_with("vaapi") => a.extend([s("-b:v"), s(br)]),
         _ => {}
+    }
+    // Colour tags: hardware encoders don't always carry them over, and a
+    // player shown HDR without them (or SDR with HDR ones) gets the colours
+    // wrong.
+    match out.hdr {
+        Hdr::Keep => {
+            let trc = out
+                .transfer
+                .filter(|t| *t == "arib-std-b67")
+                .unwrap_or("smpte2084");
+            a.extend([
+                s("-color_primaries"),
+                s("bt2020"),
+                s("-color_trc"),
+                s(trc),
+                s("-colorspace"),
+                s("bt2020nc"),
+            ]);
+        }
+        Hdr::ToneMap(_) => a.extend(
+            [
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-colorspace",
+                "bt709",
+            ]
+            .map(s),
+        ),
+        Hdr::None => {}
     }
     // Regular keyframes keep fragments small so playback starts quickly.
     a.extend(["-g", "48", "-keyint_min", "48"].map(s));
@@ -189,7 +298,6 @@ pub fn stream_args(
     }
     a.extend(["-sn", "-dn", "-map_chapters", "-1"].map(s));
 
-    let video = info.video.clone().unwrap_or_default();
     match &plan.video {
         // Music: no video (cover art isn't streamed).
         _ if plan.audio_only => a.push(s("-vn")),
@@ -204,12 +312,9 @@ pub fn stream_args(
             }
         }
         StreamAction::Encode { encoder, .. } => {
-            let out_h = plan.scale_height.unwrap_or(video.height);
             a.extend(video_encode_args(
                 encoder,
-                out_h,
-                plan.scale_height,
-                video.bit_depth.unwrap_or(8) > 8,
+                &VideoOut::of(info, plan.scale_height, plan.hdr),
             ));
         }
     }
@@ -537,8 +642,11 @@ pub fn optimize_args(
     a.extend(["-map", "0:v:0", "-map", "0:a?", "-sn", "-dn"].map(s));
     match &video_action {
         StreamAction::Copy => a.extend(["-c:v", "copy"].map(s)),
-        StreamAction::Encode { encoder, .. } => {
-            let mut v = video_encode_args(encoder, video.height, None, !eight_bit);
+        StreamAction::Encode { codec, encoder } => {
+            // An offline job has time: AV1 keeps HDR (10-bit), H.264 is
+            // tone-mapped at full resolution, even on the CPU.
+            let hdr = crate::decide::hdr_for(info, codec, encoder, enc);
+            let mut v = video_encode_args(encoder, &VideoOut::of(info, None, hdr));
             // Offline job: trade speed for quality where the encoder allows it.
             if encoder == "libx264"
                 && let Some(i) = v.iter().position(|x| x == "veryfast")
@@ -696,6 +804,7 @@ mod tests {
             audio_codec: "aac".into(),
             audio_track: 0,
             scale_height: None,
+            hdr: Hdr::None,
             reason: String::new(),
         };
         let a = stream_args(
@@ -747,11 +856,139 @@ mod tests {
         )));
     }
 
+    fn hdr_info() -> MediaInfo {
+        let mut i = info();
+        let v = i.video.get_or_insert_with(Default::default);
+        (v.codec, v.width, v.height, v.bit_depth, v.hdr) =
+            ("hevc".into(), 3840, 2160, Some(10), true);
+        v.transfer = Some("smpte2084".into());
+        i
+    }
+
+    fn encode_plan(codec: &str, encoder: &str, scale: Option<u32>, hdr: Hdr) -> Plan {
+        Plan {
+            audio_only: false,
+            mode: PlaybackMode::Transcode,
+            container: "mp4".into(),
+            video: StreamAction::Encode {
+                codec: codec.into(),
+                encoder: encoder.into(),
+            },
+            audio: None,
+            video_codec: codec.into(),
+            audio_codec: String::new(),
+            audio_track: 0,
+            scale_height: scale,
+            hdr,
+            reason: String::new(),
+        }
+    }
+
+    fn live(plan: &Plan, info: &MediaInfo) -> String {
+        stream_args(
+            Path::new("/m/x.mkv"),
+            0.0,
+            None,
+            plan,
+            info,
+            StreamOutput::Pipe,
+        )
+        .join(" ")
+    }
+
+    #[test]
+    fn kept_hdr_is_10_bit_with_hdr10_tags() {
+        let a = live(
+            &encode_plan("av1", "av1_vaapi", None, Hdr::Keep),
+            &hdr_info(),
+        );
+        assert!(a.contains("-vf format=p010,hwupload"), "{a}");
+        assert!(
+            a.contains("-color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc"),
+            "{a}"
+        );
+    }
+
+    #[test]
+    fn kept_hlg_stays_hlg() {
+        let mut i = hdr_info();
+        i.video.as_mut().unwrap().transfer = Some("arib-std-b67".into());
+        let a = live(&encode_plan("av1", "libsvtav1", None, Hdr::Keep), &i);
+        assert!(
+            a.contains("format=yuv420p10le") && a.contains("-color_trc arib-std-b67"),
+            "{a}"
+        );
+    }
+
+    #[test]
+    fn gpu_tone_mapping_scales_in_libplacebo_and_tags_sdr() {
+        let plan = encode_plan(
+            "h264",
+            "h264_vaapi",
+            Some(1080),
+            Hdr::ToneMap(ToneMapper::Gpu),
+        );
+        let a = live(&plan, &hdr_info());
+        assert!(
+            a.contains("-vf libplacebo=w=1920:h=1080:tonemapping=bt.2390:"),
+            "{a}"
+        );
+        assert!(a.contains("format=nv12,hwupload "), "{a}");
+        assert!(!a.contains("scale=-2"), "{a}");
+        assert!(
+            a.contains("-color_primaries bt709 -color_trc bt709 -colorspace bt709"),
+            "{a}"
+        );
+    }
+
+    #[test]
+    fn cpu_tone_mapping_scales_first() {
+        let plan = encode_plan("h264", "libx264", Some(1080), Hdr::ToneMap(ToneMapper::Cpu));
+        let a = live(&plan, &hdr_info());
+        assert!(a.contains("-vf scale=-2:1080,zscale=t=linear"), "{a}");
+        assert!(a.contains("tonemap=mobius"), "{a}");
+    }
+
+    #[test]
+    fn optimize_keeps_hdr_in_av1_and_tone_maps_h264() {
+        let enc = Encoders {
+            backend: "none".into(),
+            working: ["libx264", "libsvtav1", "aac", "libopus"]
+                .map(String::from)
+                .into(),
+            tonemap: ToneMapper::Gpu,
+            ..Default::default()
+        };
+        let i = hdr_info();
+        let av1 = optimize_args(
+            Path::new("in.mkv"),
+            Path::new("o.webm"),
+            OptimizeProfile::Av1Opus,
+            &i,
+            &enc,
+        )
+        .join(" ");
+        assert!(
+            av1.contains("format=yuv420p10le") && av1.contains("-color_trc smpte2084"),
+            "{av1}"
+        );
+        let h264 = optimize_args(
+            Path::new("in.mkv"),
+            Path::new("o.mp4"),
+            OptimizeProfile::H264Aac,
+            &i,
+            &enc,
+        )
+        .join(" ");
+        assert!(h264.contains("libplacebo=tonemapping=bt.2390"), "{h264}");
+    }
+
     #[test]
     fn optimize_converts_audio_per_track() {
         let enc = Encoders {
             backend: "none".into(),
             working: ["libx264", "aac"].map(String::from).into(),
+            ..Default::default()
         };
         let a = optimize_args(
             Path::new("in.mkv"),

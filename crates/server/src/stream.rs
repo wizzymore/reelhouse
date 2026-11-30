@@ -312,6 +312,14 @@ pub fn plan_from_query(
         }
     };
     let audio = audio.filter(|_| !info.audio_tracks.is_empty());
+    // Same HDR handling as when the stream was decided (it follows from the
+    // source, the target codec and this machine's encoders).
+    let hdr = match &video {
+        StreamAction::Encode { codec, encoder } => {
+            media::decide::hdr_for(&info, codec, encoder, &s.encoders)
+        }
+        StreamAction::Copy => media::Hdr::None,
+    };
     let plan = Plan {
         audio_only: info.video.is_none(),
         mode: PlaybackMode::Transcode,
@@ -322,6 +330,7 @@ pub fn plan_from_query(
         audio,
         audio_track: q.t.min(info.audio_tracks.len().saturating_sub(1) as u32),
         scale_height: q.h,
+        hdr,
         reason: String::new(),
     };
     Ok((files, info, plan))

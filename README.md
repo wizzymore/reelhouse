@@ -10,7 +10,7 @@ audiobooks, and watch them in any browser, in the desktop app, or on your TV.
 
 - **Movies, TV shows, music and audiobooks**, with posters and details from TMDB, MusicBrainz and Open Library
 - **Plays anything:** direct play when the device can, otherwise remuxed or transcoded on the fly (hardware
-  encoding with VideoToolbox, NVENC, QSV or VAAPI)
+  encoding with VideoToolbox, NVENC, QSV or VAAPI); 4K HDR stays 4K HDR, or is tone-mapped on the GPU
 - **Resume anywhere:** progress, subtitle and audio choices follow you across devices; shows remember your
   subtitles from episode to episode
 - **Desktop app** for macOS, Windows and Linux that finds the server on its own
@@ -103,7 +103,7 @@ formats work as well as the TV supports them. Turn it off with `--no-dlna`.
 - **No login.** Anyone on your network can use the server, and it can list the server's folders. Don't expose
   port 7480 to the internet.
 - Image subtitles (PGS, VobSub) are listed but not shown yet.
-- HDR is converted to 8-bit without tone mapping when transcoding.
+- Dolby Vision and HDR10+ play as plain HDR10 when transcoded.
 
 ## Building from source
 

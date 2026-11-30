@@ -3,7 +3,7 @@
 
 use api_types::{ClientCaps, MediaInfo, PlaybackMode};
 
-use crate::hw::Encoders;
+use crate::hw::{Encoders, ToneMapper};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamAction {
@@ -26,7 +26,50 @@ pub struct Plan {
     pub audio_track: u32,
     /// Downscale to this height (keeps aspect ratio).
     pub scale_height: Option<u32>,
+    /// What happens to an HDR source's picture when the video is encoded.
+    pub hdr: Hdr,
     pub reason: String,
+}
+
+/// HDR handling for an encoded video stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hdr {
+    /// Not HDR, or the video is copied: nothing to do.
+    #[default]
+    None,
+    /// Stays HDR: encoded 10-bit with the source's colour tags (AV1).
+    Keep,
+    /// Converted to SDR (BT.709) by this tone mapper.
+    ToneMap(ToneMapper),
+}
+
+/// The highest resolution the CPU tone mapper keeps up with in real time.
+pub const CPU_TONEMAP_MAX_HEIGHT: u32 = 1080;
+
+/// How an HDR source is handled when encoded to `codec` with `encoder`: kept
+/// HDR when the output is AV1 and the encoder writes 10-bit, else tone-mapped
+/// to SDR if this machine can. Used both when deciding and when a stream URL
+/// is turned back into a plan, so both agree.
+pub fn hdr_for(info: &MediaInfo, codec: &str, encoder: &str, enc: &Encoders) -> Hdr {
+    if !info.video.as_ref().is_some_and(|v| v.hdr) {
+        Hdr::None
+    } else if codec == "av1" && enc.can_10bit(encoder) {
+        Hdr::Keep
+    } else if enc.tonemap == ToneMapper::None {
+        Hdr::None
+    } else {
+        Hdr::ToneMap(enc.tonemap)
+    }
+}
+
+/// Output height for an encode: the client's limit, and for CPU tone
+/// mapping at most [`CPU_TONEMAP_MAX_HEIGHT`] so it stays real time.
+fn encode_height(src: u32, client_max: Option<u32>, hdr: Hdr) -> Option<u32> {
+    let mut h = client_max.filter(|m| src > *m);
+    if hdr == Hdr::ToneMap(ToneMapper::Cpu) && h.unwrap_or(src) > CPU_TONEMAP_MAX_HEIGHT {
+        h = Some(CPU_TONEMAP_MAX_HEIGHT);
+    }
+    h
 }
 
 impl Plan {
@@ -170,6 +213,7 @@ fn decide_video(
             audio_codec: src_a.unwrap_or_default().into(),
             audio_track,
             scale_height: None,
+            hdr: Hdr::None,
             reason: format!(
                 "{} with {src_v}/{} plays natively",
                 info.container,
@@ -227,6 +271,7 @@ fn decide_video(
                     video_codec: src_v.into(),
                     audio_track,
                     scale_height: None,
+                    hdr: Hdr::None,
                     reason: if copy_audio {
                         format!("{} container not playable; remuxing to {c}", info.container)
                     } else {
@@ -240,9 +285,22 @@ fn decide_video(
         }
     }
 
-    // 3. Full transcode. Prefer H.264 (cheap, universal), then AV1 if there is
-    //    hardware for it, then VP9, then software AV1.
+    // 3. Full transcode. An HDR source stays HDR as 10-bit AV1 when the
+    //    client plays AV1 and there is a hardware encoder for it (MP4 first:
+    //    that one can also go out as HLS). Otherwise prefer H.264 (cheap,
+    //    universal), then AV1 if there is hardware for it, then VP9, then
+    //    software AV1.
     let mut targets: Vec<(&str, &str)> = Vec::new();
+    if video.hdr && has(&caps.video_codecs, "av1") && enc.has_hw("av1") {
+        let encoder = enc.video_encoder("av1").unwrap_or_default();
+        if enc.can_10bit(encoder) {
+            for container in ["mp4", "webm"] {
+                if containers.contains(&container) {
+                    targets.push(("av1", container));
+                }
+            }
+        }
+    }
     for (codec, container, hw_only) in [
         ("h264", "mp4", false),
         ("av1", "webm", true),
@@ -271,6 +329,14 @@ fn decide_video(
     for (codec, container) in targets {
         if let Some(audio) = audio_for(container) {
             let encoder = enc.video_encoder(codec).unwrap_or_default().to_string();
+            let hdr = hdr_for(info, codec, &encoder, enc);
+            let hdr_note = match hdr {
+                Hdr::None if video.hdr => "; HDR shown as SDR without tone mapping",
+                Hdr::None => "",
+                Hdr::Keep => "; keeping HDR (10-bit)",
+                Hdr::ToneMap(ToneMapper::Gpu) => "; HDR tone-mapped to SDR on the GPU",
+                Hdr::ToneMap(_) => "; HDR tone-mapped to SDR on the CPU",
+            };
             return Plan {
                 audio_only: false,
                 mode: PlaybackMode::Transcode,
@@ -283,14 +349,21 @@ fn decide_video(
                 audio: audio.map(|(a, _)| a),
                 video_codec: codec.into(),
                 audio_track,
-                scale_height: caps.max_height.filter(|_| too_tall),
-                reason: format!("{why}; encoding {codec} with {encoder}"),
+                scale_height: encode_height(video.height, caps.max_height, hdr),
+                hdr,
+                reason: format!("{why}; encoding {codec} with {encoder}{hdr_note}"),
             };
         }
     }
 
     // 4. Nothing matched what the client reported (or ffmpeg lacks encoders).
     //    Fall back to the most widely playable output and let the client try.
+    let fallback_hdr = hdr_for(
+        info,
+        "h264",
+        enc.video_encoder("h264").unwrap_or("libx264"),
+        enc,
+    );
     Plan {
         audio_only: false,
         mode: PlaybackMode::Transcode,
@@ -310,7 +383,8 @@ fn decide_video(
             String::new()
         },
         audio_track,
-        scale_height: caps.max_height.filter(|_| too_tall),
+        scale_height: encode_height(video.height, caps.max_height, fallback_hdr),
+        hdr: fallback_hdr,
         reason: format!("{why}; no matching output for this client, trying H.264/AAC"),
     }
 }
@@ -333,6 +407,7 @@ fn decide_audio(info: &MediaInfo, caps: &ClientCaps, audio_track: u32, force: bo
         audio_codec: codec.clone(),
         audio_track,
         scale_height: None,
+        hdr: Hdr::None,
         reason: String::new(),
     };
     let container_ok = has(&caps.audio_containers, &info.container);
@@ -476,7 +551,124 @@ mod tests {
             working: ["libx264", "libvpx-vp9", "libsvtav1", "aac", "libopus"]
                 .map(String::from)
                 .into(),
+            ..Default::default()
         }
+    }
+
+    /// A VAAPI machine (like an AMD GPU): hardware H.264 and AV1, the AV1
+    /// encoder 10-bit capable unless `ten_bit` is false.
+    fn vaapi(ten_bit: bool, tonemap: ToneMapper) -> Encoders {
+        Encoders {
+            backend: "vaapi".into(),
+            working: [
+                "h264_vaapi",
+                "av1_vaapi",
+                "libx264",
+                "libsvtav1",
+                "aac",
+                "libopus",
+            ]
+            .map(String::from)
+            .into(),
+            ten_bit: if ten_bit {
+                ["av1_vaapi".to_string()].into()
+            } else {
+                Default::default()
+            },
+            tonemap,
+        }
+    }
+
+    /// 4K HDR10 HEVC with E-AC-3, like a streaming rip.
+    fn hdr_4k() -> MediaInfo {
+        let mut i = info("mkv", "hevc", "eac3");
+        let v = i.video.as_mut().unwrap();
+        (v.width, v.height, v.bit_depth, v.hdr) = (3840, 2160, Some(10), true);
+        v.transfer = Some("smpte2084".into());
+        i
+    }
+
+    /// Chrome on Linux without HEVC: plays AV1 (10-bit included).
+    fn chrome_no_hevc() -> ClientCaps {
+        let mut c = chrome();
+        c.video_codecs.retain(|v| v != "hevc");
+        c
+    }
+
+    #[test]
+    fn hdr_stays_4k_hdr_as_10_bit_av1() {
+        let p = decide(
+            &hdr_4k(),
+            &chrome_no_hevc(),
+            None,
+            false,
+            &vaapi(true, ToneMapper::Gpu),
+        );
+        assert_eq!(p.mode, PlaybackMode::Transcode);
+        assert_eq!(
+            (p.video_codec.as_str(), p.container.as_str()),
+            ("av1", "mp4")
+        );
+        assert_eq!((p.hdr, p.scale_height), (Hdr::Keep, None));
+        assert!(p.reason.contains("keeping HDR"), "{}", p.reason);
+    }
+
+    #[test]
+    fn hdr_is_tone_mapped_on_the_gpu_at_full_size_without_10_bit_av1() {
+        let p = decide(
+            &hdr_4k(),
+            &chrome_no_hevc(),
+            None,
+            false,
+            &vaapi(false, ToneMapper::Gpu),
+        );
+        assert_eq!(p.video_codec, "h264");
+        assert_eq!(
+            (p.hdr, p.scale_height),
+            (Hdr::ToneMap(ToneMapper::Gpu), None)
+        );
+    }
+
+    #[test]
+    fn cpu_tone_mapping_caps_4k_at_1080p() {
+        let p = decide(
+            &hdr_4k(),
+            &chrome_no_hevc(),
+            None,
+            false,
+            &vaapi(false, ToneMapper::Cpu),
+        );
+        assert_eq!(
+            (p.hdr, p.scale_height),
+            (Hdr::ToneMap(ToneMapper::Cpu), Some(1080))
+        );
+    }
+
+    #[test]
+    fn without_a_tone_mapper_hdr_is_flagged_in_the_reason() {
+        let p = decide(
+            &hdr_4k(),
+            &chrome_no_hevc(),
+            None,
+            false,
+            &vaapi(false, ToneMapper::None),
+        );
+        assert_eq!(p.hdr, Hdr::None);
+        assert!(p.reason.contains("without tone mapping"), "{}", p.reason);
+    }
+
+    #[test]
+    fn hdr_that_plays_natively_is_left_alone() {
+        // Chrome with HEVC: only the E-AC-3 audio needs converting.
+        let p = decide(
+            &hdr_4k(),
+            &chrome(),
+            None,
+            false,
+            &vaapi(true, ToneMapper::Gpu),
+        );
+        assert_eq!((p.mode, p.hdr), (PlaybackMode::AudioTranscode, Hdr::None));
+        assert_eq!(p.video, StreamAction::Copy);
     }
 
     fn song(container: &str, codec: &str) -> MediaInfo {
