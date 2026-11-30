@@ -107,6 +107,45 @@ removes the login item but keeps the library and settings (`%APPDATA%\reelhouse`
 item use `reelhouse-launcher.exe` instead, which starts it without a terminal window (or opens the web UI when
 it's already running). All ffmpeg/ffprobe processes are started with `CREATE_NO_WINDOW` (`media::command`).
 
+### Optional: Arch Linux packages
+
+`packaging/linux/` has a `PKGBUILD` for the server and one for the desktop app. They build from this checkout
+(not from a release download), so clone the repository first. Besides `base-devel` you need Rust (`cargo`), and
+Node 20+ with pnpm on your `PATH`; they aren't declared as build dependencies because they're often installed
+outside pacman (e.g. Vite+).
+
+```sh
+cd packaging/linux/arch          && makepkg -si   # server: reelhouse-server
+cd packaging/linux/arch-client   && makepkg -si   # desktop app: reelhouse
+```
+
+`makepkg` runs the PKGBUILD's `build()` (cargo / `tauri build --no-bundle`, into the package's own `src/`
+folder, so development builds in `target/` aren't touched), stages the files under `pkg/`, writes
+`<name>-<version>-<rel>-x86_64.pkg.tar.zst` and, with `-i`, installs it with pacman (which asks for sudo and pulls
+in the runtime dependencies). `-s` installs missing build dependencies first.
+
+| Package            | Installs                                                                                    | Depends on                                                   |
+| ------------------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `reelhouse-server` | `/usr/lib/reelhouse/` (binary + `web/`), `/usr/bin/reelhouse-server`, app-menu entry, icons | `ffmpeg`                                                     |
+| `reelhouse`        | `/usr/bin/reelhouse`, app-menu entry, icons                                                 | `webkit2gtk-4.1`, `gst-plugins-{base,good,bad}`, `gst-libav` |
+
+After installing, start the server once with `reelhouse-server` (or **Reelhouse Server** in the app menu, which
+also opens the web UI when it already runs). The first start turns on start at login; if a development build
+started first, point it at the installed copy with `reelhouse-server autostart on`. Open **Reelhouse** from the
+app menu for the desktop app.
+
+Neither updates itself on Linux. To upgrade after pulling changes, rebuild and reinstall, then restart the server:
+
+```sh
+cd packaging/linux/arch        && makepkg -fsi && reelhouse-server restart
+cd packaging/linux/arch-client && makepkg -fsi
+```
+
+`pkgver` comes from `Cargo.toml`. Rebuilding the same version: raise `pkgrel` in the PKGBUILD so pacman treats it
+as an upgrade; set it back to 1 when the version changes. `sudo pacman -R reelhouse-server reelhouse`
+uninstalls; the library and settings (`~/.local/share/reelhouse`) and the login item
+(`~/.config/autostart/reelhouse-server.desktop`, remove it with `reelhouse-server autostart off` first) stay.
+
 ### Updates
 
 Both the server and the desktop app update themselves from **releases.eptic.ro** (eptic-web's Worker, which
@@ -121,6 +160,8 @@ serves the latest _published_ GitHub release of this repo). Nothing installs wit
 - **Desktop app**: Tauri's updater with signed packages. Settings shows **Install & restart** when there's a
   newer version. The public key is in `client/src-tauri/tauri.conf.json`; CI signs with the
   `TAURI_SIGNING_PRIVATE_KEY` secret.
+- **Linux**: no packages are published yet, so neither updates itself; the Arch packages are upgraded by
+  rebuilding them (above).
 
 #### The updater signing key
 
@@ -152,14 +193,14 @@ every update signed with a new one.
 the Actions tab (**Package → Run workflow**) to get them as run artifacts, or push a tag (`git tag v0.2.0 && git
 push origin v0.2.0`) to also get a **draft GitHub Release** with all of them:
 
-| Package                                                      | Contents                                                     |
-| ------------------------------------------------------------ | ------------------------------------------------------------ |
-| `Reelhouse-Server-<v>-macos-arm64.dmg` / `-intel.dmg`        | Reelhouse Server.app with ffmpeg + ffprobe                   |
-| `reelhouse-server-<v>-macos-arm64.tar.gz` / `-intel.tar.gz`  | CLI server, web UI, ffmpeg + ffprobe                         |
-| `reelhouse-server-<v>-windows-x64.zip`                       | `reelhouse-server.exe` + launcher, web UI, ffmpeg + ffprobe  |
-| `Reelhouse-Server-<v>-windows-x64-setup.exe`                 | Installer with the same contents (see above)                 |
-| `Reelhouse_<v>-macos-universal.dmg`                          | Desktop app (Apple Silicon + Intel)                          |
-| `Reelhouse_<v>_x64_en-US.msi`, `Reelhouse_<v>_x64-setup.exe` | Desktop app installers for Windows                           |
+| Package                                                      | Contents                                                    |
+| ------------------------------------------------------------ | ----------------------------------------------------------- |
+| `Reelhouse-Server-<v>-macos-arm64.dmg` / `-intel.dmg`        | Reelhouse Server.app with ffmpeg + ffprobe                  |
+| `reelhouse-server-<v>-macos-arm64.tar.gz` / `-intel.tar.gz`  | CLI server, web UI, ffmpeg + ffprobe                        |
+| `reelhouse-server-<v>-windows-x64.zip`                       | `reelhouse-server.exe` + launcher, web UI, ffmpeg + ffprobe |
+| `Reelhouse-Server-<v>-windows-x64-setup.exe`                 | Installer with the same contents (see above)                |
+| `Reelhouse_<v>-macos-universal.dmg`                          | Desktop app (Apple Silicon + Intel)                         |
+| `Reelhouse_<v>_x64_en-US.msi`, `Reelhouse_<v>_x64-setup.exe` | Desktop app installers for Windows                          |
 
 The server packages need nothing else installed. Windows binaries link the C runtime statically (no Visual C++
 Redistributable needed); the Windows desktop installer sets up WebView2 if missing. HEVC playback in the Windows
@@ -283,6 +324,7 @@ WebKitGTK plays video through GStreamer, so on Linux the codecs come from its pl
 
 - **Debian / Ubuntu:** `gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav` (the `.deb`
   depends on them, so installing it pulls them in).
+- **Arch:** `gst-plugins-good gst-plugins-bad gst-libav` (the `reelhouse` package depends on them).
 - **Fedora:** `gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav`; Fedora's own builds
   leave out H.264/HEVC, so enable RPM Fusion for those.
 - **AppImage:** bundles the GStreamer plugins of the machine it was built on.

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Reelhouse
+GenericName=Media Player
+Comment=Watch and listen to your Reelhouse library
+Exec=reelhouse
+Icon=reelhouse
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=media;movies;tv;music;audiobooks;
