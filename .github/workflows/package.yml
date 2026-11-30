@@ -2,9 +2,8 @@
 # Windows and Arch Linux.
 #
 # - Manually (Actions tab → Package → Run workflow): packages are attached to
-#   the run as artifacts. Untick the packages you don't need (e.g. when a
-#   runner is offline); run from a tag, it also drafts that tag's release
-#   with the packages that were built.
+#   the run as artifacts. Untick the packages you don't need; run from a
+#   tag, it also drafts that tag's release with the packages that were built.
 # - Pushing a tag like `v0.2.0`: additionally creates a *draft* GitHub Release
 #   with all packages, to review and publish by hand. Publishing it makes it
 #   the version releases.eptic.ro offers for download and as an update.
@@ -18,20 +17,12 @@
 # Anyway), Windows SmartScreen shows
 # "More info → Run anyway".
 #
-# macOS and Windows jobs run on self-hosted runners (matched by the labels
-# every runner gets: `macOS`, `Windows`/`X64`) to save Actions minutes; only
-# the runner check and drafting the release run on GitHub's machines. A
-# package whose runner is offline is skipped (see the `runners` job), so the
-# release is drafted without it. The actions install Rust, Node
-# and pnpm. The Mac also needs the Xcode Command Line Tools (codesign,
-# hdiutil, lipo); the Windows machine needs the MSVC build tools, Git Bash on
-# the runner's PATH and Inno Setup 6 (installed with winget if missing).
-# The Arch packages build on a self-hosted Linux runner (labels `Linux`, `X64`)
-# running Arch or a derivative, with makepkg, rustup or rust, and the client's
-# build dependencies (webkit2gtk-4.1, gtk3) installed; the workflow sets up
-# Node and pnpm. Each machine runs its jobs one at a time. No `cache: pnpm`: pnpm's store
-# stays on the machines anyway, and restoring it on Windows fails (Git's tar
-# can't create the store's symlinks).
+# Everything runs on GitHub-hosted runners (free for public repositories).
+# macos-latest has the Xcode Command Line Tools (codesign, hdiutil, lipo);
+# windows-latest has the MSVC build tools and Git Bash, and Inno Setup is
+# installed with Chocolatey if missing. The Arch packages build in an
+# archlinux container. No `cache: pnpm`: restoring pnpm's store on Windows
+# fails (Git's tar can't create the store's symlinks).
 #
 # Speed: tests run in ci.yml (on every push to master), not here. ci.yml also
 # saves the build caches these jobs restore (caches saved by a tag build can't
@@ -78,47 +69,16 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
-  runners:
-    # Which self-hosted runners are online. Packages whose runner is offline
-    # are skipped (the release is drafted without them) instead of the run
-    # waiting for it. Needs the RUNNERS_TOKEN secret: a fine-grained token
-    # with read access to this repository's Administration; without it every
-    # runner counts as online.
-    name: Online runners
-    runs-on: ubuntu-latest
-    outputs:
-      macos: ${{ steps.check.outputs.macos }}
-      windows: ${{ steps.check.outputs.windows }}
-      linux: ${{ steps.check.outputs.linux }}
-    steps:
-      - id: check
-        env:
-          GH_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            labels="macOS Windows Linux"
-          else
-            labels=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runners" \
-              --jq '.runners[] | select(.status == "online") | .labels[].name' | sort -u | tr '\n' ' ')
-          fi
-          echo "Online runner labels: $labels"
-          for os in macOS Windows Linux; do
-            key=$(echo "$os" | tr '[:upper:]' '[:lower:]')
-            if [[ " $labels " == *" $os "* ]]; then on=true; else on=false; echo "::warning::No $os runner online: skipping its packages"; fi
-            echo "$key=$on" >> "$GITHUB_OUTPUT"
-          done
-
   server-macos:
     name: Server (macOS ${{ matrix.label }})
-    needs: runners
-    if: needs.runners.outputs.macos == 'true' && (github.event_name != 'workflow_dispatch' || inputs.server-macos)
-    runs-on: [self-hosted, macOS]
+    if: github.event_name != 'workflow_dispatch' || inputs.server-macos
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
         include:
           - { target: aarch64-apple-darwin, label: arm64 }
-          # Cross-compiled on an Apple Silicon Mac.
+          # Cross-compiled (macos-latest is Apple Silicon).
           - { target: x86_64-apple-darwin, label: intel }
     steps:
       - uses: actions/checkout@v7
@@ -133,8 +93,6 @@ jobs:
         with:
           shared-key: server-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # Self-hosted: don't delete the machine's rustup/cargo binaries.
-          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Build app, dmg and CLI (with ffmpeg)
         run: scripts/bundle-macos-server.sh --target ${{ matrix.target }} --with-ffmpeg --dmg
@@ -154,9 +112,8 @@ jobs:
 
   server-windows:
     name: Server (Windows x64)
-    needs: runners
-    if: needs.runners.outputs.windows == 'true' && (github.event_name != 'workflow_dispatch' || inputs.server-windows)
-    runs-on: [self-hosted, Windows, X64]
+    if: github.event_name != 'workflow_dispatch' || inputs.server-windows
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -168,17 +125,13 @@ jobs:
         with:
           shared-key: server-windows
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # Self-hosted: don't delete the machine's rustup/cargo binaries.
-          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Install Inno Setup
         shell: pwsh
         run: |
           $found = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
                    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ }
-          if (-not $found) {
-            winget install --id JRSoftware.InnoSetup -e --silent --accept-source-agreements --accept-package-agreements
-          }
+          if (-not $found) { choco install innosetup -y --no-progress }
       - name: Build zip and installer (with ffmpeg)
         shell: pwsh
         run: ./scripts/package-windows-server.ps1
@@ -190,9 +143,8 @@ jobs:
 
   client-macos:
     name: Client (macOS, universal)
-    needs: runners
-    if: needs.runners.outputs.macos == 'true' && (github.event_name != 'workflow_dispatch' || inputs.client-macos)
-    runs-on: [self-hosted, macOS]
+    if: github.event_name != 'workflow_dispatch' || inputs.client-macos
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -207,8 +159,6 @@ jobs:
           workspaces: client/src-tauri
           shared-key: client-macos
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # Self-hosted: don't delete the machine's rustup/cargo binaries.
-          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Build app, dmg and signed update package
         env:
@@ -233,9 +183,8 @@ jobs:
 
   client-windows:
     name: Client (Windows x64)
-    needs: runners
-    if: needs.runners.outputs.windows == 'true' && (github.event_name != 'workflow_dispatch' || inputs.client-windows)
-    runs-on: [self-hosted, Windows, X64]
+    if: github.event_name != 'workflow_dispatch' || inputs.client-windows
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -248,8 +197,6 @@ jobs:
           workspaces: client/src-tauri
           shared-key: client-windows
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # Self-hosted: don't delete the machine's rustup/cargo binaries.
-          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Build installers and signed update packages
         env:
@@ -273,22 +220,28 @@ jobs:
 
   arch:
     name: Arch Linux packages
-    needs: runners
-    if: needs.runners.outputs.linux == 'true' && (github.event_name != 'workflow_dispatch' || inputs.arch)
-    runs-on: [self-hosted, Linux, X64]
+    if: github.event_name != 'workflow_dispatch' || inputs.arch
+    runs-on: ubuntu-latest
+    # A clean, current Arch Linux: dependencies the PKGBUILDs forget show up.
+    container: archlinux:latest
     steps:
+      - name: Install build tools
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rustup nodejs npm
+          # makepkg refuses to run as root.
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          sudo -u builder -H rustup default stable
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with:
-          node-version: lts/*
       - name: Build the server and desktop app packages
         run: |
-          # The runner's work folder persists: don't mix in an earlier build.
-          rm -rf dist && mkdir dist
+          npm install -g "$(node -p "require('./package.json').packageManager")"
+          chown -R builder "$GITHUB_WORKSPACE"
+          mkdir dist
           for pkg in arch arch-client; do
-            (cd "packaging/linux/$pkg" && rm -f ./*.pkg.tar.zst &&
-              makepkg -f --noconfirm --config "$GITHUB_WORKSPACE/packaging/linux/makepkg-release.conf")
+            # -s installs the packages' dependencies (ffmpeg, WebKitGTK, …) with pacman.
+            (cd "packaging/linux/$pkg" &&
+              sudo -u builder -H makepkg -s --noconfirm --config "$GITHUB_WORKSPACE/packaging/linux/makepkg-release.conf")
             mv "packaging/linux/$pkg"/*.pkg.tar.zst dist/
           done
           ls -la dist
@@ -300,15 +253,13 @@ jobs:
 
   release:
     name: Draft release
-    # Also when some packages were skipped (runner offline, or left out of a
-    # manual run), but not when one failed or was cancelled, or none built.
+    # Also when some packages were left out of a manual run (skipped), but
+    # not when one failed or was cancelled, or none were built.
     if: >-
       always() && startsWith(github.ref, 'refs/tags/v') &&
       !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
       contains(needs.*.result, 'success')
     needs: [server-macos, server-windows, client-macos, client-windows, arch]
-    # GitHub-hosted (a minute or two): drafting the release shouldn't depend
-    # on one of the build machines being on.
     runs-on: ubuntu-latest
     permissions:
       contents: write

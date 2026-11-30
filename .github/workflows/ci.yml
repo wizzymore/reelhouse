@@ -5,7 +5,7 @@
 # tag. Package builds restore what these jobs save and only compile what
 # changed.
 #
-# All jobs run on self-hosted runners; see package.yml.
+# All jobs run on GitHub-hosted runners; see package.yml.
 #
 # Keep in step with package.yml: same Rust targets, the same rust-cache
 # `shared-key`s and the same CARGO_*/RUST* environment (rust-cache includes
@@ -33,7 +33,7 @@ env:
 jobs:
   server-macos:
     name: Server (macOS ${{ matrix.label }})
-    runs-on: [self-hosted, macOS]
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
@@ -53,8 +53,6 @@ jobs:
         with:
           shared-key: server-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # Self-hosted: don't delete the machine's rustup/cargo binaries.
-          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Test
         if: matrix.label == 'arm64' # tests run natively
@@ -64,7 +62,7 @@ jobs:
 
   server-windows:
     name: Server (Windows x64)
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -76,8 +74,6 @@ jobs:
         with:
           shared-key: server-windows
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # Self-hosted: don't delete the machine's rustup/cargo binaries.
-          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Test
         run: cargo test --workspace
@@ -86,7 +82,7 @@ jobs:
 
   client-macos:
     name: Client (macOS, universal)
-    runs-on: [self-hosted, macOS]
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -101,15 +97,13 @@ jobs:
           workspaces: client/src-tauri
           shared-key: client-macos
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # Self-hosted: don't delete the machine's rustup/cargo binaries.
-          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Build
         run: pnpm --filter reelhouse-client tauri build --target universal-apple-darwin --no-bundle
 
   client-windows:
     name: Client (Windows x64)
-    runs-on: [self-hosted, Windows, X64]
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -122,8 +116,6 @@ jobs:
           workspaces: client/src-tauri
           shared-key: client-windows
           save-if: ${{ github.ref == 'refs/heads/master' }}
-          # Self-hosted: don't delete the machine's rustup/cargo binaries.
-          cache-bin: "false"
       - run: pnpm install --frozen-lockfile
       - name: Build
         shell: bash

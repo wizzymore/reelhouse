@@ -160,8 +160,8 @@ serves the latest _published_ GitHub release of this repo). Nothing installs wit
 - **Desktop app**: Tauri's updater with signed packages. Settings shows **Install & restart** when there's a
   newer version. The public key is in `client/src-tauri/tauri.conf.json`; CI signs with the
   `TAURI_SIGNING_PRIVATE_KEY` secret.
-- **Linux**: no packages are published yet, so neither updates itself; the Arch packages are upgraded by
-  rebuilding them (above).
+- **Linux**: neither updates itself. Install a newer Arch package from the release (or rebuild it, above) with
+  `pacman -U`.
 
 #### The updater signing key
 
