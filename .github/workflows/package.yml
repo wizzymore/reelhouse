@@ -235,7 +235,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Build the server and desktop app packages
         run: |
-          npm install -g "$(node -p "require('./package.json').packageManager")"
+          # pnpm's own executable (`npm install -g pnpm` leaves a placeholder
+          # that fails with "Exec format error": its install script doesn't run).
+          version=$(node -p "require('./package.json').packageManager.split('@')[1]")
+          (cd /tmp && npm pack -q "@pnpm/exe.linux-x64@$version" && tar xzf pnpm-exe.linux-x64-*.tgz &&
+            install -m755 package/pnpm /usr/local/bin/pnpm)
+          pnpm --version
           chown -R builder "$GITHUB_WORKSPACE"
           mkdir dist
           for pkg in arch arch-client; do
