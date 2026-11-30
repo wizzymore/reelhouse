@@ -11,7 +11,7 @@
 
 pkgname=reelhouse-server
 pkgver=0.1.8
-pkgrel=2
+pkgrel=9
 pkgdesc='Local-network media server (movies, TV, music, audiobooks) with a web UI and DLNA'
 arch=('x86_64' 'aarch64')
 license=('custom')

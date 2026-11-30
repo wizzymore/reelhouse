@@ -9,7 +9,7 @@
 
 pkgname=reelhouse
 pkgver=0.1.8
-pkgrel=2
+pkgrel=9
 pkgdesc='Desktop app for Reelhouse, the local-network media server'
 arch=('x86_64' 'aarch64')
 license=('custom')
