@@ -5,13 +5,25 @@
   import { href, morphKey } from "../router.svelte";
   import { albumHref } from "../music.svelte";
   import { episodeLabel, progressFraction, runtime } from "../format";
+  import { artUrl, groupArtUrl } from "../api/client";
   import { itemTitle, itemYear, showTitle } from "../meta";
 
   let { item, link }: { item: MediaItem; link?: string } = $props();
   const progress = $derived(progressFraction(item));
-  // Movies and episodes: a tall poster card. Songs and audiobook parts keep
-  // their wide picture.
-  const tall = $derived(item.kind !== "track");
+  // Movies: a tall poster card. Episodes: their own picture (TMDB still, else
+  // a frame of the video), two poster columns wide and as tall as a poster,
+  // so a shelf of both stays lined up. Songs and audiobook parts keep their
+  // wide picture.
+  const episode = $derived(item.kind === "episode");
+  const tall = $derived(item.kind !== "track" && !episode);
+  const still = $derived(item.meta?.has_backdrop ? artUrl(item.id, "backdrop") : null);
+  const showArt = $derived(
+    item.group?.has_backdrop
+      ? groupArtUrl(item.group.id, "backdrop")
+      : item.group?.has_poster
+        ? groupArtUrl(item.group.id, "poster")
+        : null,
+  );
   const title = $derived(item.kind === "episode" ? showTitle(item) : itemTitle(item));
   const year = $derived(itemYear(item));
   // A movie's poster, title and year move to its page (router.svelte.ts).
@@ -20,7 +32,7 @@
 </script>
 
 <a
-  class="group block min-w-0"
+  class={["group block min-w-0", episode && "col-span-2"]}
   data-morph-card
   href={link ?? (item.kind === "track" ? albumHref(item) : href({ name: "item", id: item.id }))}
 >
@@ -29,11 +41,15 @@
     data-morph-id={morph}
     class={[
       "relative overflow-hidden rounded-[10px] border border-line bg-surface-3 transition group-hover:-translate-y-0.5 group-hover:border-accent",
-      tall ? "aspect-[2/3]" : "aspect-video",
+      tall ? "aspect-[2/3]" : episode ? "aspect-[7/5]" : "aspect-video",
     ]}
   >
     {#if tall}
       <Poster {item} loading="lazy" />
+    {:else if episode && still}
+      <img class="block size-full object-cover" src={still} alt="" loading="lazy" />
+    {:else if episode && !item.has_thumbnail && showArt}
+      <img class="block size-full object-cover" src={showArt} alt="" loading="lazy" />
     {:else if item.has_thumbnail}
       <Thumb {item} class="block size-full object-cover" loading="lazy" />
     {:else}
