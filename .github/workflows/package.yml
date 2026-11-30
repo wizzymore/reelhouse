@@ -2,7 +2,9 @@
 # Windows and Arch Linux.
 #
 # - Manually (Actions tab → Package → Run workflow): packages are attached to
-#   the run as artifacts.
+#   the run as artifacts. Untick the packages you don't need (e.g. when a
+#   runner is offline); run from a tag, it also drafts that tag's release
+#   with the packages that were built.
 # - Pushing a tag like `v0.2.0`: additionally creates a *draft* GitHub Release
 #   with all packages, to review and publish by hand. Publishing it makes it
 #   the version releases.eptic.ro offers for download and as an update.
@@ -17,9 +19,10 @@
 # "More info → Run anyway".
 #
 # macOS and Windows jobs run on self-hosted runners (matched by the labels
-# every runner gets: `macOS`, `Windows`/`X64`) to save Actions minutes, and so
-# does the release job (on the Windows machine: it needs the GitHub CLI and
-# Git Bash there). The actions install Rust, Node
+# every runner gets: `macOS`, `Windows`/`X64`) to save Actions minutes; only
+# the runner check and drafting the release run on GitHub's machines. A
+# package whose runner is offline is skipped (see the `runners` job), so the
+# release is drafted without it. The actions install Rust, Node
 # and pnpm. The Mac also needs the Xcode Command Line Tools (codesign,
 # hdiutil, lipo); the Windows machine needs the MSVC build tools, Git Bash on
 # the runner's PATH and Inno Setup 6 (installed with winget if missing).
@@ -40,6 +43,27 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      server-macos:
+        description: Server for macOS
+        type: boolean
+        default: true
+      server-windows:
+        description: Server for Windows
+        type: boolean
+        default: true
+      client-macos:
+        description: Desktop app for macOS
+        type: boolean
+        default: true
+      client-windows:
+        description: Desktop app for Windows
+        type: boolean
+        default: true
+      arch:
+        description: Arch Linux packages (server and desktop app)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -54,8 +78,40 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
+  runners:
+    # Which self-hosted runners are online. Packages whose runner is offline
+    # are skipped (the release is drafted without them) instead of the run
+    # waiting for it. Needs the RUNNERS_TOKEN secret: a fine-grained token
+    # with read access to this repository's Administration; without it every
+    # runner counts as online.
+    name: Online runners
+    runs-on: ubuntu-latest
+    outputs:
+      macos: ${{ steps.check.outputs.macos }}
+      windows: ${{ steps.check.outputs.windows }}
+      linux: ${{ steps.check.outputs.linux }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            labels="macOS Windows Linux"
+          else
+            labels=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runners" \
+              --jq '.runners[] | select(.status == "online") | .labels[].name' | sort -u | tr '\n' ' ')
+          fi
+          echo "Online runner labels: $labels"
+          for os in macOS Windows Linux; do
+            key=$(echo "$os" | tr '[:upper:]' '[:lower:]')
+            if [[ " $labels " == *" $os "* ]]; then on=true; else on=false; echo "::warning::No $os runner online: skipping its packages"; fi
+            echo "$key=$on" >> "$GITHUB_OUTPUT"
+          done
+
   server-macos:
     name: Server (macOS ${{ matrix.label }})
+    needs: runners
+    if: needs.runners.outputs.macos == 'true' && (github.event_name != 'workflow_dispatch' || inputs.server-macos)
     runs-on: [self-hosted, macOS]
     strategy:
       fail-fast: false
@@ -98,6 +154,8 @@ jobs:
 
   server-windows:
     name: Server (Windows x64)
+    needs: runners
+    if: needs.runners.outputs.windows == 'true' && (github.event_name != 'workflow_dispatch' || inputs.server-windows)
     runs-on: [self-hosted, Windows, X64]
     steps:
       - uses: actions/checkout@v7
@@ -132,6 +190,8 @@ jobs:
 
   client-macos:
     name: Client (macOS, universal)
+    needs: runners
+    if: needs.runners.outputs.macos == 'true' && (github.event_name != 'workflow_dispatch' || inputs.client-macos)
     runs-on: [self-hosted, macOS]
     steps:
       - uses: actions/checkout@v7
@@ -173,6 +233,8 @@ jobs:
 
   client-windows:
     name: Client (Windows x64)
+    needs: runners
+    if: needs.runners.outputs.windows == 'true' && (github.event_name != 'workflow_dispatch' || inputs.client-windows)
     runs-on: [self-hosted, Windows, X64]
     steps:
       - uses: actions/checkout@v7
@@ -211,6 +273,8 @@ jobs:
 
   arch:
     name: Arch Linux packages
+    needs: runners
+    if: needs.runners.outputs.linux == 'true' && (github.event_name != 'workflow_dispatch' || inputs.arch)
     runs-on: [self-hosted, Linux, X64]
     steps:
       - uses: actions/checkout@v7
@@ -236,17 +300,22 @@ jobs:
 
   release:
     name: Draft release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Also when some packages were skipped (runner offline, or left out of a
+    # manual run), but not when one failed or was cancelled, or none built.
+    if: >-
+      always() && startsWith(github.ref, 'refs/tags/v') &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
+      contains(needs.*.result, 'success')
     needs: [server-macos, server-windows, client-macos, client-windows, arch]
-    runs-on: [self-hosted, Windows, X64]
+    # GitHub-hosted (a minute or two): drafting the release shouldn't depend
+    # on one of the build machines being on.
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     defaults:
       run:
         shell: bash
     steps:
-      # The runner's work folder persists: don't mix in an earlier release.
-      - run: rm -rf dist
       - uses: actions/download-artifact@v8
         with:
           path: dist
