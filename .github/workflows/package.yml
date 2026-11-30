@@ -18,7 +18,10 @@
 # "More info → Run anyway".
 #
 # Everything runs on GitHub-hosted runners (free for public repositories).
-# macos-latest has the Xcode Command Line Tools (codesign, hdiutil, lipo);
+# macOS jobs run on Intel (macos-26-intel): GitHub's Apple Silicon pool is
+# often full, and jobs that wait 15 min for a runner are dropped. They
+# cross-compile the arm64 server and the universal app. The image has the
+# Xcode Command Line Tools (codesign, hdiutil, lipo);
 # windows-latest has the MSVC build tools and Git Bash, and Inno Setup is
 # installed with Chocolatey if missing. The Arch packages build in an
 # archlinux container. No `cache: pnpm`: restoring pnpm's store on Windows
@@ -72,12 +75,12 @@ env:
 
 jobs:
   server-macos:
-    # Apple Silicon and Intel (cross-compiled) in one job, one after the
+    # Apple Silicon (cross-compiled) and Intel in one job, one after the
     # other: macOS runners are scarce, and every extra one requested is
     # another chance to sit in GitHub's queue.
     name: Server (macOS arm64 + intel)
     if: github.event_name != 'workflow_dispatch' || inputs.server-macos
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -146,7 +149,7 @@ jobs:
   client-macos:
     name: Client (macOS, universal)
     if: github.event_name != 'workflow_dispatch' || inputs.client-macos
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6

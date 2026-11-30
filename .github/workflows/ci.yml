@@ -34,7 +34,7 @@ jobs:
   server-macos:
     # Both architectures in one job, like package.yml (macOS runners are scarce).
     name: Server (macOS arm64 + intel)
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -78,7 +78,7 @@ jobs:
 
   client-macos:
     name: Client (macOS, universal)
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
