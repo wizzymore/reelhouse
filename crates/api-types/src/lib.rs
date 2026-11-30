@@ -202,6 +202,20 @@ pub struct TrackPrefs {
     pub audio_track: Option<u32>,
 }
 
+/// The subtitles last chosen for any episode of a show, so its other
+/// episodes start with the same kind (track numbers differ between files):
+/// the first track with this language, forced flag and title, else language
+/// and forced flag, else language.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+pub struct ShowSubtitlePref {
+    /// Subtitles turned off.
+    pub off: bool,
+    pub language: Option<String>,
+    pub forced: bool,
+    pub title: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct OptimizedVersion {
@@ -243,6 +257,10 @@ pub struct MediaItem {
     pub progress: Option<Progress>,
     /// Tracks last chosen in the player for this item, if any.
     pub track_prefs: Option<TrackPrefs>,
+    /// Episodes: the subtitles last chosen for any episode of the show. Only
+    /// filled in by `GET /api/items/{id}` (the player's request).
+    #[serde(default)]
+    pub show_subtitle: Option<ShowSubtitlePref>,
     #[ts(type = "number")]
     pub added_at: i64,
     /// Details from TMDB (movies and episodes), once matched.

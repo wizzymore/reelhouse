@@ -50,7 +50,26 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "online metadata (TMDB, MusicBrainz, Open Library)",
         step: Step::Sql(METADATA),
     },
+    Migration {
+        name: "subtitles remembered per show",
+        step: Step::Sql(SHOW_SUBTITLES),
+    },
 ];
+
+/// Version 4: the subtitles last chosen for an episode of a show, so the
+/// show's other episodes start with the same kind (`ShowSubtitlePref`).
+const SHOW_SUBTITLES: &str = r#"
+CREATE TABLE show_subtitle_prefs (
+    library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+    show_title TEXT NOT NULL,
+    off        INTEGER NOT NULL,
+    language   TEXT,
+    forced     INTEGER NOT NULL,
+    title      TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (library_id, show_title)
+);
+"#;
 
 /// Version 3: details and pictures looked up online (TMDB, MusicBrainz, Open
 /// Library). `data` is the JSON of `ItemMeta` / `GroupMeta`, so new fields
@@ -377,6 +396,7 @@ mod tests {
                 "libraries",
                 "progress",
                 "settings",
+                "show_subtitle_prefs",
                 "track_prefs"
             ]
         );
@@ -518,6 +538,28 @@ mod tests {
                 [],
                 |r| r.get(0),
             )
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn adds_show_subtitle_prefs_to_a_version_3_database() {
+        let mut conn = memory();
+        run_migrations(&mut conn, &MIGRATIONS[..3], None).unwrap();
+        conn.execute_batch("INSERT INTO libraries VALUES (1, 'TV', '/tv', 'shows');")
+            .unwrap();
+
+        run(&mut conn, None).unwrap();
+
+        conn.execute_batch(
+            "INSERT INTO show_subtitle_prefs VALUES (1, 'Homeland', 0, 'eng', 0, NULL, 5);",
+        )
+        .unwrap();
+        // Rows go with their library.
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        conn.execute("DELETE FROM libraries", []).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM show_subtitle_prefs", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
     }

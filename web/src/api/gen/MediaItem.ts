@@ -5,6 +5,7 @@ import type { MediaInfo } from "./MediaInfo";
 import type { MediaKind } from "./MediaKind";
 import type { OptimizedVersion } from "./OptimizedVersion";
 import type { Progress } from "./Progress";
+import type { ShowSubtitlePref } from "./ShowSubtitlePref";
 import type { TrackPrefs } from "./TrackPrefs";
 
 export type MediaItem = { id: number, library_id: number, kind: MediaKind, title: string, year: number | null, show_title: string | null, season: number | null, episode: number | null, 
@@ -31,7 +32,12 @@ disc: number | null, file_name: string, size: number, info: MediaInfo | null, ha
 /**
  * Tracks last chosen in the player for this item, if any.
  */
-track_prefs: TrackPrefs | null, added_at: number, 
+track_prefs: TrackPrefs | null, 
+/**
+ * Episodes: the subtitles last chosen for any episode of the show. Only
+ * filled in by `GET /api/items/{id}` (the player's request).
+ */
+show_subtitle: ShowSubtitlePref | null, added_at: number, 
 /**
  * Details from TMDB (movies and episodes), once matched.
  */

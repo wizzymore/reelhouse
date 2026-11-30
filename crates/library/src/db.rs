@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Context, Result};
 use api_types::{
     GroupMeta, ItemMeta, Job, JobKind, JobStatus, Library, LibraryKind, MediaInfo, MediaItem,
-    MediaKind, NewLibrary, OptimizeProfile, OptimizedVersion, Progress, TrackPrefs,
+    MediaKind, NewLibrary, OptimizeProfile, OptimizedVersion, Progress, ShowSubtitlePref,
+    TrackPrefs,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -218,6 +219,7 @@ fn item_from_row(r: &Row) -> rusqlite::Result<MediaItem> {
             }),
             None => None,
         },
+        show_subtitle: None,
         meta: json(r.get(27)?),
         group: match (r.get::<_, Option<i64>>(28)?, json::<GroupMeta>(r.get(29)?)) {
             (Some(id), Some(meta)) => Some(GroupMeta { id, ..meta }),
@@ -673,6 +675,47 @@ impl Db {
             "INSERT INTO track_prefs(item_id, subtitle, audio_track) VALUES (?1, ?2, ?3) \
              ON CONFLICT(item_id) DO UPDATE SET subtitle = excluded.subtitle, audio_track = excluded.audio_track",
             params![id, prefs.subtitle, prefs.audio_track],
+        )?;
+        Ok(())
+    }
+
+    /// The subtitles last chosen for an episode of this show (see
+    /// [`ShowSubtitlePref`]).
+    pub fn show_subtitle(
+        &self,
+        library_id: i64,
+        show_title: &str,
+    ) -> Result<Option<ShowSubtitlePref>> {
+        Ok(self
+            .c()
+            .query_row(
+                "SELECT off, language, forced, title FROM show_subtitle_prefs \
+                 WHERE library_id = ?1 AND show_title = ?2",
+                params![library_id, show_title],
+                |r| {
+                    Ok(ShowSubtitlePref {
+                        off: r.get(0)?,
+                        language: r.get(1)?,
+                        forced: r.get(2)?,
+                        title: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn set_show_subtitle(
+        &self,
+        library_id: i64,
+        show_title: &str,
+        pref: &ShowSubtitlePref,
+    ) -> Result<()> {
+        self.c().execute(
+            "INSERT INTO show_subtitle_prefs(library_id, show_title, off, language, forced, title, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             ON CONFLICT(library_id, show_title) DO UPDATE SET off = excluded.off, language = excluded.language, \
+             forced = excluded.forced, title = excluded.title, updated_at = excluded.updated_at",
+            params![library_id, show_title, pref.off, pref.language, pref.forced, pref.title, now()],
         )?;
         Ok(())
     }

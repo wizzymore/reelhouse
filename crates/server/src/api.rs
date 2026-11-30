@@ -5,9 +5,9 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use api_types::{
-    FsEntry, FsListing, HomeResponse, Job, Library, LibraryUpdate, MediaItem, NewLibrary,
-    OptimizeRequest, ProgressUpdate, ServerEvent, ServerInfo, ServerStatus, SettingsUpdate,
-    TrackPrefs, UpdateStatus,
+    FsEntry, FsListing, HomeResponse, Job, Library, LibraryUpdate, MediaItem, MediaKind,
+    NewLibrary, OptimizeRequest, ProgressUpdate, ServerEvent, ServerInfo, ServerStatus,
+    SettingsUpdate, ShowSubtitlePref, TrackPrefs, UpdateStatus,
 };
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::StatusCode;
@@ -450,9 +450,13 @@ async fn library_items(
 }
 
 async fn item(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<MediaItem>> {
-    Ok(Json(
-        s.db.item(id)?.ok_or_else(|| ApiError::not_found("item"))?,
-    ))
+    let mut item = s.db.item(id)?.ok_or_else(|| ApiError::not_found("item"))?;
+    if item.kind == MediaKind::Episode
+        && let Some(show) = &item.show_title
+    {
+        item.show_subtitle = s.db.show_subtitle(item.library_id, show)?;
+    }
+    Ok(Json(item))
 }
 
 /// `GET /api/items/{id}/next`: the episode after this one (`null` if none).
@@ -489,13 +493,42 @@ async fn set_track_prefs(
     Path(id): Path<i64>,
     Json(p): Json<TrackPrefs>,
 ) -> ApiResult<StatusCode> {
-    s.db.item(id)?.ok_or_else(|| ApiError::not_found("item"))?;
+    let item = s.db.item(id)?.ok_or_else(|| ApiError::not_found("item"))?;
     if p.subtitle.is_some_and(|i| i < -1) {
         return Err(ApiError::bad_request(
             "subtitle must be a track index or -1 (off)",
         ));
     }
     s.db.set_track_prefs(id, &p)?;
+    // An episode's choice also becomes the show's: its other episodes start
+    // with the same kind of subtitles (or none).
+    if item.kind == MediaKind::Episode
+        && let (Some(show), Some(sub)) = (&item.show_title, p.subtitle)
+    {
+        let pref = if sub == -1 {
+            Some(ShowSubtitlePref {
+                off: true,
+                language: None,
+                forced: false,
+                title: None,
+            })
+        } else {
+            item.info.as_ref().and_then(|info| {
+                info.subtitle_tracks
+                    .iter()
+                    .find(|t| t.index as i32 == sub)
+                    .map(|t| ShowSubtitlePref {
+                        off: false,
+                        language: t.language.clone(),
+                        forced: t.forced,
+                        title: t.title.clone(),
+                    })
+            })
+        };
+        if let Some(pref) = pref {
+            s.db.set_show_subtitle(item.library_id, show, &pref)?;
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
