@@ -1,6 +1,9 @@
 //! Build the web UI at compile time and place it in `web/` next to the
 //! server binary (`target/<profile>/web`), where the server serves it from.
 //!
+//! Debug builds (`cargo build`, `cargo run`) include the TanStack Query
+//! devtools in the UI; release builds don't.
+//!
 //! Set `REELHOUSE_SKIP_WEB_BUILD=1` to skip this (e.g. CI jobs without Node);
 //! pass `--web-dir` at runtime to serve a UI from elsewhere.
 
@@ -61,9 +64,15 @@ fn main() {
                 "--outDir",
             ])
             .arg(&out)
+            .env("VITE_DEVTOOLS", if debug_build() { "1" } else { "0" })
             .current_dir(&web),
         "vp build",
     );
+}
+
+/// A debug profile build (`cargo build` without `--release`).
+fn debug_build() -> bool {
+    env::var("PROFILE").is_ok_and(|p| p == "debug")
 }
 
 /// `pnpm`. On Windows it is a `pnpm.cmd` script, which `Command` only finds

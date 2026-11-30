@@ -1,11 +1,14 @@
 <script lang="ts">
   // "Fix match": search the online source again and pick the right movie,
   // show, album or book. Chosen matches stay (automatic lookups skip them).
+  import { createMutation, createQuery } from "@tanstack/svelte-query";
+  import { untrack } from "svelte";
   import { api } from "../api/client";
   import type { MatchCandidate } from "../api/gen/MatchCandidate";
+  import { keys, queries } from "../api/queries";
+  import { queryClient } from "../query";
   import type { MediaItem } from "../api/gen/MediaItem";
   import { Badge, Button, Input, Spinner } from "../lib/ui";
-  import { live } from "../store.svelte";
 
   let {
     item,
@@ -29,9 +32,29 @@
   let q = $state("");
   let creator = $state("");
   let year = $state("");
-  let results = $state<MatchCandidate[] | null>(null);
-  let busy = $state(false);
-  let error = $state("");
+  /** What was last searched for; the results are cached per search. */
+  let searched = $state<{ q: string; year: number | null; creator: string } | null>(null);
+  const searchQuery = createQuery(() => {
+    const p = searched ?? { q: "", year: null, creator: "" };
+    return { ...queries.match(item.id, p.q, p.year, p.creator), enabled: open && !!searched };
+  });
+  const message = (e: unknown) => String(e).replace(/^Error: /, "");
+
+  const chooseMutation = createMutation(() => ({
+    mutationFn: (c: MatchCandidate) => api.setMatch(item.id, c.id),
+    onSuccess: () => {
+      // New titles and pictures for the item, its show / album, and lists.
+      for (const queryKey of [keys.allItems, keys.libraryItems(item.library_id), keys.home, keys.allSearches])
+        void queryClient.invalidateQueries({ queryKey });
+      open = false;
+    },
+  }));
+
+  const results = $derived(searched ? (searchQuery.isError ? [] : (searchQuery.data ?? null)) : null);
+  const busy = $derived(searchQuery.isFetching || chooseMutation.isPending);
+  const error = $derived(
+    chooseMutation.error ? message(chooseMutation.error) : searchQuery.error ? message(searchQuery.error) : "",
+  );
 
   $effect(() => {
     if (open && dialog && !dialog.open) {
@@ -43,41 +66,27 @@
             : (item.album ?? "");
       creator = item.kind === "track" ? (item.album_artist ?? "") : "";
       year = item.kind === "movie" && item.year ? String(item.year) : "";
-      results = null;
-      error = "";
+      searched = null;
+      chooseMutation.reset();
       dialog.showModal();
-      void search();
+      untrack(() => search());
     } else if (!open && dialog?.open) {
       dialog.close();
     }
   });
 
-  async function search(e?: SubmitEvent) {
+  function search(e?: SubmitEvent) {
     e?.preventDefault();
-    busy = true;
-    error = "";
-    try {
-      results = await api.matchSearch(item.id, q, { year: year ? Number(year) : null, creator });
-    } catch (err) {
-      error = String(err).replace(/^Error: /, "");
-      results = [];
-    } finally {
-      busy = false;
-    }
+    const next = { q, year: year ? Number(year) : null, creator };
+    const same = searched?.q === next.q && searched.year === next.year && searched.creator === next.creator;
+    searched = next;
+    // The same search again: look again rather than show the cached answer
+    // (a different one is fetched as its key changes).
+    if (e && same) void searchQuery.refetch();
   }
 
-  async function choose(c: MatchCandidate) {
-    busy = true;
-    error = "";
-    try {
-      await api.setMatch(item.id, c.id);
-      live.version++;
-      open = false;
-    } catch (err) {
-      error = String(err).replace(/^Error: /, "");
-    } finally {
-      busy = false;
-    }
+  function choose(c: MatchCandidate) {
+    chooseMutation.mutate(c);
   }
 </script>
 

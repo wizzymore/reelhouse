@@ -89,7 +89,11 @@ fn kind_named(name: &str) -> Option<LibraryKind> {
 /// whichever of them has the most files says nothing about the folder.
 pub fn suggest_kind(root: &Path) -> Option<LibraryKind> {
     let mut named: Vec<LibraryKind> = Vec::new();
-    for e in std::fs::read_dir(root).into_iter().flatten().filter_map(Result::ok) {
+    for e in std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+    {
         if e.file_type().is_ok_and(|t| t.is_dir())
             && let Some(k) = kind_named(&e.file_name().to_string_lossy())
             && !named.contains(&k)

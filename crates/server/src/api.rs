@@ -69,6 +69,7 @@ pub fn router() -> Router<AppState> {
         .route("/libraries/{id}/scan", post(scan_library))
         .route("/libraries/{id}/items", get(library_items))
         .route("/items/{id}", get(item))
+        .route("/items/{id}/next", get(next_episode))
         .route("/items/{id}/thumbnail", get(stream::thumbnail))
         .route("/items/{id}/thumbnail/hdr", get(stream::hdr_thumbnail))
         .route(
@@ -452,6 +453,14 @@ async fn item(State(s): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<
     Ok(Json(
         s.db.item(id)?.ok_or_else(|| ApiError::not_found("item"))?,
     ))
+}
+
+/// `GET /api/items/{id}/next`: the episode after this one (`null` if none).
+async fn next_episode(
+    State(s): State<AppState>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Option<MediaItem>>> {
+    Ok(Json(s.db.next_episode(id)?))
 }
 
 async fn set_progress(

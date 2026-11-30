@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api } from "../api/client";
+  import { createQuery } from "@tanstack/svelte-query";
+  import { queries } from "../api/queries";
   import type { MediaItem } from "../api/gen/MediaItem";
   import MediaCard from "../components/MediaCard.svelte";
   import Poster from "../components/Poster.svelte";
@@ -8,24 +9,17 @@
   import Albums from "../components/Albums.svelte";
   import { Badge, Input, Select } from "../lib/ui";
   import { href, morphKey } from "../router.svelte";
-  import { live } from "../store.svelte";
 
   let { id }: { id: number } = $props();
 
-  let items = $state<MediaItem[]>([]);
-  let loaded = $state(false);
+  const itemsQuery = createQuery(() => queries.libraryItems(id));
+  const libraries = createQuery(() => queries.libraries());
+  const items = $derived(itemsQuery.data ?? []);
+  const loaded = $derived(itemsQuery.isSuccess);
   let sort = $state<"title" | "added" | "year">("title");
   let filter = $state("");
 
-  const lib = $derived(live.libraries.find((l) => l.id === id));
-
-  $effect(() => {
-    void live.version;
-    api.libraryItems(id).then((i) => {
-      items = i;
-      loaded = true;
-    });
-  });
+  const lib = $derived(libraries.data?.find((l) => l.id === id));
 
   const visible = $derived.by(() => {
     const f = filter.toLowerCase();

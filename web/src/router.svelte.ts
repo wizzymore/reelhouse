@@ -90,7 +90,8 @@ const selector = (part: string, key: string) =>
 function mark(key: string, preferred: Element | null) {
   for (const part of PARTS) {
     const sel = selector(part, key);
-    const el = (preferred?.isConnected && preferred.querySelector(sel)) || document.querySelector(sel);
+    const el =
+      (preferred?.isConnected && preferred.querySelector(sel)) || document.querySelector(sel);
     if (el instanceof HTMLElement) el.style.viewTransitionName = `morph-${part}`;
   }
 }
@@ -160,6 +161,9 @@ export function href(r: Route): string {
   }
 }
 
-export function go(r: Route) {
-  location.hash = href(r);
+/** `replace`: instead of the current page in the history (e.g. the next
+ *  episode taking over the player), so Back skips it. */
+export function go(r: Route, { replace = false } = {}) {
+  if (replace) location.replace(href(r));
+  else location.hash = href(r);
 }

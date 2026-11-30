@@ -3,7 +3,9 @@
   import { detectCaps } from "./caps";
   import { Button } from "./lib/ui";
   import { router, go } from "./router.svelte";
-  import { startLive } from "./store.svelte";
+  import { QueryClientProvider } from "@tanstack/svelte-query";
+  import { startLive } from "./live";
+  import { queryClient } from "./query";
   import { startUpdateChecks } from "./updates.svelte";
   import Nav from "./components/Nav.svelte";
   import UpdateBanner from "./components/UpdateBanner.svelte";
@@ -29,6 +31,8 @@
     try {
       phase = await connect();
       if (phase === "ready") {
+        // Possibly another server than before (desktop app): forget its data.
+        queryClient.clear();
         await startLive();
         // Look for updates once things have settled, and daily after that.
         setTimeout(startUpdateChecks, 3000);
@@ -49,6 +53,7 @@
   const route = $derived(router.route);
 </script>
 
+<QueryClientProvider client={queryClient}>
 {#if phase === "loading"}
   <div class="grid min-h-screen place-content-center text-muted">Connecting…</div>
 {:else if phase === "needs-server" || (isDesktop && route.name === "connect")}
@@ -84,3 +89,11 @@
   </main>
   <PlayerBar />
 {/if}
+{#if import.meta.env.DEV || import.meta.env.VITE_DEVTOOLS === "1"}
+  <!-- Dev server and debug server builds only (VITE_DEVTOOLS, set by
+       crates/server/build.rs): release builds don't contain it at all. -->
+  {#await import("@tanstack/svelte-query-devtools") then { SvelteQueryDevtools }}
+    <SvelteQueryDevtools buttonPosition="bottom-left" />
+  {/await}
+{/if}
+</QueryClientProvider>

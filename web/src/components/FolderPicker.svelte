@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { api } from "../api/client";
-  import type { FsListing } from "../api/gen/FsListing";
+  import { createQuery, keepPreviousData } from "@tanstack/svelte-query";
+  import { untrack } from "svelte";
   import type { LibraryKind } from "../api/gen/LibraryKind";
+  import { queries } from "../api/queries";
   import { Button, Input } from "../lib/ui";
 
   /** `suggested`: the library type the chosen folder looks like (or null). */
@@ -9,18 +10,23 @@
     value = $bindable(""),
     suggested = $bindable(null),
   }: { value: string; suggested?: LibraryKind | null } = $props();
-  let listing = $state<FsListing | null>(null);
-  let error = $state("");
+  /** The folder being shown (undefined: the server's default). Folders
+   *  already visited show at once from the cache. */
+  let path = $state<string | undefined>(untrack(() => value) || undefined);
+  const fs = createQuery(() => ({ ...queries.fs(path), placeholderData: keepPreviousData }));
+  const listing = $derived(fs.data ?? null);
+  const error = $derived(fs.error ? String(fs.error) : "");
 
-  async function open(path?: string) {
-    try {
-      listing = await api.fs(path);
-      value = listing.path;
-      suggested = listing.suggested_kind;
-      error = "";
-    } catch (e) {
-      error = String(e);
+  // The shown folder becomes the value (the server resolves `~`, `..`, …).
+  $effect(() => {
+    if (fs.data && !fs.isPlaceholderData) {
+      value = fs.data.path;
+      suggested = fs.data.suggested_kind;
     }
+  });
+
+  function open(p?: string) {
+    path = p;
   }
 
   /** The root (drive) the shown folder is on: the longest matching one, so a
@@ -35,7 +41,6 @@
     );
   });
 
-  open(value || undefined);
 </script>
 
 <div>

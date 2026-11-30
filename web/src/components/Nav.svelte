@@ -1,12 +1,16 @@
 <script lang="ts">
   import { router, href, go } from "../router.svelte";
-  import { live, activeJobs } from "../store.svelte";
+  import { createQuery } from "@tanstack/svelte-query";
+  import { queries } from "../api/queries";
+  import { isActive as jobActive } from "../live";
   import { isDesktop, savedServer } from "../platform";
   import { Input } from "../lib/ui";
   import { anyUpdate } from "../updates.svelte";
 
   let q = $state(router.route.name === "search" ? router.route.q : "");
-  const running = $derived(activeJobs());
+  const libraries = createQuery(() => queries.libraries());
+  const jobs = createQuery(() => queries.jobs());
+  const running = $derived((jobs.data ?? []).filter(jobActive));
   const server = isDesktop ? savedServer() : null;
 
   function submit(e: SubmitEvent) {
@@ -26,7 +30,7 @@
   <a class="text-xl font-extrabold tracking-tighter text-accent" href={href({ name: "home" })}>reelhouse</a>
   <nav class="flex gap-1 overflow-x-auto">
     <a class={[link, router.route.name === "home" && active]} href={href({ name: "home" })}>Home</a>
-    {#each live.libraries as lib (lib.id)}
+    {#each libraries.data ?? [] as lib (lib.id)}
       <a class={[link, isActive(lib.id) && active]} href={href({ name: "library", id: lib.id })}>{lib.name}</a>
     {/each}
   </nav>

@@ -469,6 +469,24 @@ impl Db {
             .next())
     }
 
+    /// The episode after this one in its show: next by season and episode
+    /// number (into the next season after a finale). `None` for the last
+    /// episode, and for anything that isn't an episode.
+    pub fn next_episode(&self, id: i64) -> Result<Option<MediaItem>> {
+        Ok(self
+            .query_items(
+                "WHERE i.kind = 'episode' \
+                 AND (i.library_id, i.show_title) IN \
+                   (SELECT library_id, show_title FROM items WHERE id = ?1 AND kind = 'episode') \
+                 AND (COALESCE(i.season, 0), COALESCE(i.episode, 0), i.id) > \
+                   (SELECT COALESCE(season, 0), COALESCE(episode, 0), id FROM items WHERE id = ?1) \
+                 ORDER BY COALESCE(i.season, 0), COALESCE(i.episode, 0), i.id LIMIT 1",
+                [id],
+            )?
+            .into_iter()
+            .next())
+    }
+
     pub fn recently_added(&self, limit: i64) -> Result<Vec<MediaItem>> {
         // Music has its own views; songs would swamp this list.
         self.query_items(
@@ -789,6 +807,63 @@ mod tests {
 
         db.delete_library(lib).unwrap();
         assert!(db.item(id).unwrap().is_none(), "cascade delete");
+    }
+
+    #[test]
+    fn next_episode_by_season_and_number() {
+        let db = Db::open_in_memory().unwrap();
+        let lib = db
+            .create_library(&NewLibrary {
+                name: "Shows".into(),
+                path: "/s".into(),
+                kind: LibraryKind::Shows,
+            })
+            .unwrap();
+        // Added out of order, plus another show in between.
+        let mut ids = std::collections::HashMap::new();
+        for (show, season, episode) in [
+            ("A", 2, 1),
+            ("A", 1, 10),
+            ("B", 1, 1),
+            ("A", 1, 2),
+            ("A", 1, 1),
+        ] {
+            let id = db
+                .upsert_item(&ItemRow {
+                    library_id: lib,
+                    path: format!("/s/{show} S{season:02}E{episode:02}.mkv"),
+                    kind: MediaKind::Episode,
+                    title: format!("{show} {season}x{episode}"),
+                    year: None,
+                    show_title: Some(show.into()),
+                    season: Some(season),
+                    episode: Some(episode),
+                    artist: None,
+                    album: None,
+                    album_artist: None,
+                    track: None,
+                    disc: None,
+                    size: 1,
+                    mtime: 1,
+                    info: None,
+                })
+                .unwrap();
+            ids.insert((show, season, episode), id);
+        }
+        let next = |k| db.next_episode(ids[&k]).unwrap().map(|i| i.id);
+        assert_eq!(next(("A", 1, 1)), Some(ids[&("A", 1, 2)]));
+        assert_eq!(
+            next(("A", 1, 2)),
+            Some(ids[&("A", 1, 10)]),
+            "10 after 2, not by name"
+        );
+        assert_eq!(
+            next(("A", 1, 10)),
+            Some(ids[&("A", 2, 1)]),
+            "on to the next season"
+        );
+        assert_eq!(next(("A", 2, 1)), None, "last episode");
+        assert_eq!(next(("B", 1, 1)), None, "only its own show");
     }
 
     #[test]

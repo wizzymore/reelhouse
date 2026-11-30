@@ -7,8 +7,11 @@
   import { episodeLabel, progressFraction, runtime } from "../format";
   import { artUrl, groupArtUrl } from "../api/client";
   import { itemTitle, itemYear, showTitle } from "../meta";
+  import { prefetchItem } from "../api/queries";
 
   let { item, link }: { item: MediaItem; link?: string } = $props();
+  /** Its page (or player) opens instantly: load it while the pointer is here. */
+  const preload = () => item.kind !== "track" && prefetchItem(item.id);
   const progress = $derived(progressFraction(item));
   // Movies: a tall poster card. Episodes: their own picture (TMDB still, else
   // a frame of the video), two poster columns wide and as tall as a poster,
@@ -35,6 +38,8 @@
   class={["group block min-w-0", episode && "col-span-2"]}
   data-morph-card
   href={link ?? (item.kind === "track" ? albumHref(item) : href({ name: "item", id: item.id }))}
+  onmouseenter={preload}
+  onfocus={preload}
 >
   <div
     data-morph={morph ? "poster" : undefined}

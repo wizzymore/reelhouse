@@ -1,22 +1,61 @@
 <script lang="ts">
+  import { createMutation, createQuery } from "@tanstack/svelte-query";
   import { api } from "../api/client";
   import type { LibraryKind } from "../api/gen/LibraryKind";
-  import type { ServerStatus } from "../api/gen/ServerStatus";
+  import type { SettingsUpdate } from "../api/gen/SettingsUpdate";
+  import { keys, queries } from "../api/queries";
+  import { isActive } from "../live";
+  import { queryClient } from "../query";
   import { detectCaps, setMaxHeight } from "../caps";
+  import { autoplayNext, COUNTDOWNS, nextCountdown, setAutoplayNext, setNextCountdown } from "../episodes";
   import FolderPicker from "../components/FolderPicker.svelte";
   import UpdatesCard from "../components/UpdatesCard.svelte";
   import { Badge, Button, Card, DescriptionList, Input, Select } from "../lib/ui";
   import { forgetServer, isDesktop, savedServer } from "../platform";
   import { go } from "../router.svelte";
-  import { live, refreshLibraries } from "../store.svelte";
 
-  let status = $state<ServerStatus | null>(null);
+  const statusQuery = createQuery(() => queries.status());
+  const status = $derived(statusQuery.data ?? null);
+  const libraries = createQuery(() => queries.libraries());
+  const jobs = createQuery(() => queries.jobs());
+
+  /** The server's name, editable; follows the server's when that changes. */
   let name = $state("");
+  let seenName: string | undefined;
+  $effect(() => {
+    const n = status?.info.name;
+    if (n !== undefined && n !== seenName) name = seenName = n;
+  });
   let error = $state("");
+
+  // Settings answer with the new status.
+  const settings = createMutation(() => ({
+    mutationFn: (u: SettingsUpdate) => api.updateSettings(u),
+    onSuccess: (s) => queryClient.setQueryData(keys.status, s),
+  }));
+  const update = (u: Partial<SettingsUpdate>) =>
+    settings.mutateAsync({ name: null, default_optimize_profile: null, ...u });
+
+  /** Library changes: the libraries, their lists and Home are out of date. */
+  const librariesChanged = () => {
+    for (const queryKey of [keys.libraries, keys.allLibraries, keys.home])
+      void queryClient.invalidateQueries({ queryKey });
+  };
+  const createLibrary = createMutation(() => ({ mutationFn: api.createLibrary, onSuccess: librariesChanged }));
+  const deleteLibrary = createMutation(() => ({ mutationFn: api.deleteLibrary, onSuccess: librariesChanged }));
+  const changeLibraryKind = createMutation(() => ({
+    mutationFn: ({ id, kind }: { id: number; kind: LibraryKind }) => api.updateLibrary(id, { name: null, kind }),
+    onSuccess: librariesChanged,
+  }));
+  // Their progress arrives as job events (src/live.ts).
+  const scan = createMutation(() => ({ mutationFn: api.scanLibrary }));
+  const cancelJob = createMutation(() => ({ mutationFn: api.cancelJob }));
 
   let adding = $state(false);
   let newName = $state("");
   let newKind = $state<LibraryKind>("movies");
+  let autoplay = $state(autoplayNext());
+  let countdown = $state(nextCountdown());
   let newPath = $state("");
   /** Type guessed from the chosen folder; applied until the user picks one.
    *  Without a guess it's back to the default, not the last folder's guess. */
@@ -41,20 +80,14 @@
       select.value = from;
       return;
     }
-    await api.updateLibrary(id, { name: null, kind });
-    await refreshLibraries();
+    await changeLibraryKind.mutateAsync({ id, kind });
   }
 
   let maxHeight = $state(String(detectCaps().max_height ?? 0));
   const caps = detectCaps();
 
-  api.status().then((s) => {
-    status = s;
-    name = s.info.name;
-  });
-
   async function saveName() {
-    status = await api.updateSettings({ name, default_optimize_profile: null });
+    await update({ name });
   }
 
   let tmdbKey = $state("");
@@ -65,7 +98,7 @@
     metaBusy = true;
     metaError = "";
     try {
-      status = await api.updateSettings({ name: null, default_optimize_profile: null, ...u });
+      await update(u);
       tmdbKey = "";
     } catch (err) {
       metaError = String(err).replace(/^Error: /, "");
@@ -76,18 +109,21 @@
 
   async function saveProfile(e: Event) {
     const p = (e.currentTarget as HTMLSelectElement).value as "h264_aac" | "av1_opus";
-    status = await api.updateSettings({ name: null, default_optimize_profile: p });
+    await update({ default_optimize_profile: p });
   }
 
   async function addLibrary(e: SubmitEvent) {
     e.preventDefault();
     error = "";
     try {
-      await api.createLibrary({ name: newName || newPath.split(/[\\/]/).pop() || "Library", path: newPath, kind: newKind });
+      await createLibrary.mutateAsync({
+        name: newName || newPath.split(/[\\/]/).pop() || "Library",
+        path: newPath,
+        kind: newKind,
+      });
       adding = false;
       newName = "";
       kindTouched = false;
-      await refreshLibraries();
     } catch (err) {
       error = String(err);
     }
@@ -95,8 +131,7 @@
 
   async function removeLibrary(id: number, n: string) {
     if (!confirm(`Remove “${n}” from Reelhouse? Your files are not touched; thumbnails and optimized copies are deleted.`)) return;
-    await api.deleteLibrary(id);
-    await refreshLibraries();
+    await deleteLibrary.mutateAsync(id);
   }
 
   function changeMaxHeight() {
@@ -120,7 +155,7 @@
 <div class="grid grid-cols-[repeat(auto-fit,minmax(min(420px,100%),1fr))] items-start gap-5 *:min-w-0">
   <Card section class="grid grid-cols-1 gap-3">
     <h2 class="m-0">Libraries</h2>
-    {#each live.libraries as lib (lib.id)}
+    {#each libraries.data ?? [] as lib (lib.id)}
       <!-- Name and folder on the left, type on the right, actions below. -->
       <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2.5 border-b border-line py-3">
         <div class="min-w-0">
@@ -131,7 +166,7 @@
           {#each kinds as [k, label] (k)}<option value={k}>{label}</option>{/each}
         </Select>
         <div class="col-span-2 flex flex-wrap gap-2.5">
-          <Button size="sm" onclick={() => api.scanLibrary(lib.id)}>Rescan</Button>
+          <Button size="sm" onclick={() => scan.mutate(lib.id)}>Rescan</Button>
           <Button size="sm" variant="danger" onclick={() => removeLibrary(lib.id, lib.name)}>Remove</Button>
         </div>
       </div>
@@ -275,6 +310,16 @@
       <dt>Decodes video</dt><dd>{caps.video_codecs.join(", ") || "none"}{caps.ten_bit ? " (10-bit ok)" : ""}</dd>
       <dt>Decodes audio</dt><dd>{caps.audio_codecs.join(", ") || "none"}</dd>
       <dt>Containers</dt><dd>{caps.containers.join(", ")}</dd>
+      <dt>Next episode</dt>
+      <dd class="flex flex-wrap items-center gap-2.5">
+        <label class="flex items-center gap-2">
+          <input type="checkbox" bind:checked={autoplay} onchange={() => setAutoplayNext(autoplay)} />
+          Play automatically after
+        </label>
+        <Select bind:value={countdown} disabled={!autoplay} onchange={() => setNextCountdown(Number(countdown))}>
+          {#each COUNTDOWNS as n (n)}<option value={n}>{n} seconds</option>{/each}
+        </Select>
+      </dd>
       <dt>Max resolution</dt>
       <dd>
         <Select bind:value={maxHeight} onchange={changeMaxHeight}>
@@ -291,14 +336,14 @@
 
   <Card section class="grid grid-cols-1 gap-3">
     <h2 class="m-0">Tasks</h2>
-    {#each live.jobs as job (job.id)}
+    {#each jobs.data ?? [] as job (job.id)}
       <div class="grid gap-1 border-b border-line py-2">
         <div class="flex items-center gap-2.5">
           <span>{job.title}</span>
           <div class="flex-1"></div>
           <Badge>{statusLabel[job.status]}</Badge>
-          {#if job.status === "running" || job.status === "queued"}
-            <Button size="sm" onclick={() => api.cancelJob(job.id)}>Cancel</Button>
+          {#if isActive(job)}
+            <Button size="sm" onclick={() => cancelJob.mutate(job.id)}>Cancel</Button>
           {/if}
         </div>
         {#if job.status === "running"}<progress class="w-full" max="1" value={job.progress}></progress>{/if}

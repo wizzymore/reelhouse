@@ -46,9 +46,11 @@ export const portraitThumbUrl = (id: number) => url(`/api/items/${id}/thumbnail/
 /** A movie's poster, or a movie's backdrop / an episode's still (from TMDB). */
 export const artUrl = (id: number, art: "poster" | "backdrop") => url(`/api/items/${id}/${art}`);
 /** A TMDB picture (`/abc.jpg`), through the server's cache. */
-export const tmdbImageUrl = (file: string, size: "w92" | "w185" | "h632" = "w185") => url(`/api/tmdb/${size}${file}`);
+export const tmdbImageUrl = (file: string, size: "w92" | "w185" | "h632" = "w185") =>
+  url(`/api/tmdb/${size}${file}`);
 /** A show's poster or backdrop, an album's or book's cover. */
-export const groupArtUrl = (id: number, art: "poster" | "backdrop") => url(`/api/groups/${id}/${art}`);
+export const groupArtUrl = (id: number, art: "poster" | "backdrop") =>
+  url(`/api/groups/${id}/${art}`);
 
 export const api = {
   status: () => req<ServerStatus>("GET", "/api/status"),
@@ -64,6 +66,8 @@ export const api = {
   scanLibrary: (id: number) => req<void>("POST", `/api/libraries/${id}/scan`),
   libraryItems: (id: number) => req<MediaItem[]>("GET", `/api/libraries/${id}/items`),
   item: (id: number) => req<MediaItem>("GET", `/api/items/${id}`),
+  /** The episode after this one in its show, or null. */
+  nextEpisode: (id: number) => req<MediaItem | null>("GET", `/api/items/${id}/next`),
   playback: (id: number, r: PlaybackRequest) =>
     req<PlaybackDecision>("POST", `/api/items/${id}/playback`, r),
   seekPoint: (id: number, t: number) => req<SeekPoint>("GET", `/api/items/${id}/seek?t=${t}`),
@@ -84,14 +88,22 @@ export const api = {
   },
   /** Movies in the libraries most like this one. */
   similar: (id: number) => req<MediaItem[]>("GET", `/api/items/${id}/similar`),
-  setMatch: (id: number, matchId: string) => req<MediaItem>("POST", `/api/items/${id}/match`, { id: matchId }),
+  setMatch: (id: number, matchId: string) =>
+    req<MediaItem>("POST", `/api/items/${id}/match`, { id: matchId }),
   jobs: () => req<Job[]>("GET", "/api/jobs"),
   cancelJob: (id: number) => req<void>("POST", `/api/jobs/${id}/cancel`),
 };
 
-/** Subscribe to server events; reconnects automatically (EventSource does). */
-export function events(on: (e: ServerEvent) => void): () => void {
+/** Subscribe to server events; reconnects automatically (EventSource does)
+ *  and calls `reconnected` when it's back after a drop. */
+export function events(on: (e: ServerEvent) => void, reconnected?: () => void): () => void {
   const es = new EventSource(url("/api/events"));
+  let dropped = false;
+  es.onerror = () => (dropped = true);
+  es.onopen = () => {
+    if (dropped) reconnected?.();
+    dropped = false;
+  };
   es.onmessage = (m) => {
     try {
       on(JSON.parse(m.data));

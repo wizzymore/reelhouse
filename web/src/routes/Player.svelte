@@ -1,11 +1,22 @@
+<script lang="ts" module>
+  // Set while a player that was in picture in picture closes: the next
+  // episode's player (mounted right after) takes the PiP window over;
+  // otherwise PiP is closed rather than left showing a black frame.
+  let pipHandoff = false;
+</script>
+
 <script lang="ts">
-  import { pause as musicPause } from "../music.svelte";
-  import { onDestroy, onMount } from "svelte";
-  import { api, url } from "../api/client";
+  import { musicMediaSession, pause as musicPause } from "../music.svelte";
+  import { onDestroy, onMount, untrack } from "svelte";
+  import { api, artUrl, thumbUrl, url } from "../api/client";
+  import { progressChanged, queries } from "../api/queries";
+  import { queryClient } from "../query";
   import type { MediaItem } from "../api/gen/MediaItem";
   import type { PlaybackDecision } from "../api/gen/PlaybackDecision";
   import { detectCaps } from "../caps";
-  import { displayTitle, duration as fmt } from "../format";
+  import { displayTitle, duration as fmt, episodeLabel } from "../format";
+  import { autoplayNext, creditsStart, FALLBACK_SECS, introRange, nextCountdown } from "../episodes";
+  import { itemTitle } from "../meta";
   import { go } from "../router.svelte";
   import { Button, Menu, MenuItem } from "../lib/ui";
 
@@ -124,6 +135,61 @@
     else root?.requestFullscreen();
   }
 
+  // Picture in picture: the standard API (Chromium, WebView2, Safari) or
+  // WebKit's presentation mode (WKWebView in the macOS app). WebKitGTK and
+  // Firefox (which has its own PiP button on videos) offer neither.
+  type WebKitVideo = HTMLVideoElement & {
+    webkitSupportsPresentationMode?: (mode: string) => boolean;
+    webkitSetPresentationMode?: (mode: string) => void;
+    webkitPresentationMode?: string;
+  };
+  const canPip = $derived.by(() => {
+    const v = video as WebKitVideo | undefined;
+    if (!v) return false;
+    if (document.pictureInPictureEnabled && !v.disablePictureInPicture) return true;
+    return !!v.webkitSupportsPresentationMode?.("picture-in-picture");
+  });
+  let pip = $state(false);
+
+  async function togglePip() {
+    const v = video as WebKitVideo | undefined;
+    if (!v || !canPip) return;
+    try {
+      if (document.pictureInPictureEnabled) {
+        if (document.pictureInPictureElement) await document.exitPictureInPicture();
+        else await v.requestPictureInPicture();
+      } else {
+        v.webkitSetPresentationMode?.(v.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture");
+      }
+    } catch {
+      // Refused (e.g. no metadata yet); the button just does nothing.
+    }
+  }
+
+  // Our subtitle overlay isn't part of the video, so in PiP let the browser
+  // draw the cues itself (where it can), and hide them again on return.
+  function onPipChange(on: boolean) {
+    pip = on;
+    for (const t of Array.from(video?.textTracks ?? [])) if (t.mode !== "disabled") t.mode = on ? "showing" : "hidden";
+  }
+
+  /** PiP events (not in Svelte's element types, so listened to here). */
+  function pipEvents(v: HTMLVideoElement) {
+    const enter = () => onPipChange(true);
+    const leave = () => onPipChange(false);
+    const webkit = () => onPipChange((v as WebKitVideo).webkitPresentationMode === "picture-in-picture");
+    v.addEventListener("enterpictureinpicture", enter);
+    v.addEventListener("leavepictureinpicture", leave);
+    v.addEventListener("webkitpresentationmodechanged", webkit);
+    return {
+      destroy() {
+        v.removeEventListener("enterpictureinpicture", enter);
+        v.removeEventListener("leavepictureinpicture", leave);
+        v.removeEventListener("webkitpresentationmodechanged", webkit);
+      },
+    };
+  }
+
   function poke() {
     controls = true;
     clearTimeout(hideTimer);
@@ -134,7 +200,55 @@
 
   async function saveProgress() {
     if (!item || !total || position < 1) return;
-    await api.progress(id, { position_secs: position, duration_secs: total, watched: null }).catch(() => {});
+    // Once the credits roll the episode counts as watched, however long they are.
+    const watched = atEnd && item.kind === "episode" ? true : null;
+    await api.progress(id, { position_secs: position, duration_secs: total, watched }).catch(() => {});
+  }
+
+  // Skip intro, and "Next episode" at the credits (from chapter names, else
+  // the last 30 seconds) with a countdown that plays it by itself.
+  let next = $state<MediaItem | null>(null);
+  const intro = $derived(item ? introRange(item) : null);
+  const endsAt = $derived(item ? (creditsStart(item) ?? Math.max(0, total - FALLBACK_SECS)) : Infinity);
+  const inIntro = $derived(!!intro && position >= intro.start && position < intro.end - 1);
+  const atEnd = $derived(!!total && position >= endsAt);
+  /** "Watch credits" hides the card until the next seek back before them. */
+  let creditsDismissed = $state(false);
+  const showNext = $derived(!!next && atEnd && !creditsDismissed && !error);
+  const autoplay = autoplayNext();
+  let countdown = $state(nextCountdown());
+  $effect(() => {
+    if (!atEnd) {
+      creditsDismissed = false;
+      countdown = nextCountdown();
+    }
+  });
+  $effect(() => {
+    if (!showNext || !autoplay || paused || buffering) return;
+    const t = setInterval(() => {
+      countdown -= 1;
+      if (countdown <= 0) playNext();
+    }, 1000);
+    return () => clearInterval(t);
+  });
+  $effect(() => {
+    // Watched as soon as the credits start (not only at the very end).
+    if (atEnd && item?.kind === "episode") untrack(() => void saveProgress());
+  });
+
+  // The next episode starts at once: load what its player needs while the
+  // credits roll.
+  $effect(() => {
+    if (!showNext || !next) return;
+    void queryClient.prefetchQuery(queries.item(next.id));
+    void queryClient.prefetchQuery(queries.next(next.id));
+  });
+
+  function playNext() {
+    if (!next) return;
+    void saveProgress();
+    // Instead of this episode in the history, so Back goes to the show.
+    go({ name: "play", id: next.id, from: 0 }, { replace: true });
   }
 
   function back() {
@@ -182,15 +296,8 @@
 
   async function onEnded() {
     await api.progress(id, { position_secs: 0, duration_secs: total, watched: true }).catch(() => {});
-    if (item?.kind === "episode") {
-      const eps = (await api.libraryItems(item.library_id)).filter((e) => e.show_title === item!.show_title);
-      const i = eps.findIndex((e) => e.id === id);
-      if (i >= 0 && eps[i + 1]) {
-        go({ name: "play", id: eps[i + 1].id, from: 0 });
-        return;
-      }
-    }
-    back();
+    if (next && autoplay) playNext();
+    else back();
   }
 
   function onKey(e: KeyboardEvent) {
@@ -217,6 +324,21 @@
       case "f":
         fullscreen();
         break;
+      case "n":
+        if (next) playNext();
+        break;
+      case "Enter":
+        if (showNext) {
+          e.preventDefault();
+          playNext();
+        } else if (inIntro && intro) {
+          e.preventDefault();
+          seek(intro.end);
+        }
+        break;
+      case "p":
+        togglePip();
+        break;
       case "m":
         muted = !muted;
         break;
@@ -231,9 +353,60 @@
     localStorage.setItem("reelhouse.volume", String(volume));
   });
 
-  onMount(async () => {
+  // System media controls and the browser's picture-in-picture window. A
+  // live (remux/transcode) stream's own timeline starts at the seek point
+  // and only lasts as far as it has arrived, so tell them the real position
+  // and length, and seek through our player instead of the element.
+  const ms = "mediaSession" in navigator ? navigator.mediaSession : null;
+  if (ms) {
+    ms.setActionHandler("play", () => video?.play().catch(() => {}));
+    ms.setActionHandler("pause", () => video?.pause());
+    ms.setActionHandler("seekto", (d) => d.seekTime != null && seek(d.seekTime));
+    ms.setActionHandler("seekbackward", (d) => seek(position - (d.seekOffset ?? 10)));
+    ms.setActionHandler("seekforward", (d) => seek(position + (d.seekOffset ?? 10)));
+    ms.setActionHandler("previoustrack", null);
+    ms.setActionHandler("nexttrack", () => playNext());
+  }
+  $effect(() => {
+    if (!ms || !item) return;
+    ms.metadata = new MediaMetadata({
+      title: displayTitle(item),
+      artwork: item.has_thumbnail ? [{ src: thumbUrl(item.id), type: "image/jpeg" }] : [],
+    });
+  });
+  // Paused too: with a position given by the page, the browser keeps
+  // counting from it unless it's told playback stopped.
+  $effect(() => {
+    if (ms) ms.playbackState = paused ? "paused" : "playing";
+  });
+  $effect(() => {
+    if (!ms || !total) return;
+    void paused; // resend the exact position on pause and play
     try {
-      item = await api.item(id);
+      ms.setPositionState({ duration: total, position: Math.min(Math.max(0, position), total), playbackRate: 1 });
+    } catch {
+      // Older browsers reject some values; the controls just show less.
+    }
+  });
+
+  onMount(async () => {
+    if (pipHandoff) {
+      pipHandoff = false;
+      // The old video is still the PiP element, so no click is needed.
+      video?.addEventListener(
+        "loadedmetadata",
+        () => void video?.requestPictureInPicture().catch(() => document.exitPictureInPicture().catch(() => {})),
+        { once: true },
+      );
+    }
+    try {
+      // From the cache when the item page (or the previous episode) loaded it.
+      item = await queryClient.fetchQuery(queries.item(id));
+      if (item.kind === "episode")
+        void queryClient.fetchQuery(queries.next(id)).then(
+          (n) => (next = n),
+          () => {},
+        );
       const resume = item.progress && !item.progress.watched ? item.progress.position_secs : 0;
       const startAt = from ?? (resume > 30 ? resume - 3 : 0);
       // The tracks chosen last time this video was played, else the file's defaults.
@@ -253,9 +426,20 @@
   });
 
   onDestroy(() => {
+    musicMediaSession();
     clearInterval(saveTimer);
     clearTimeout(hideTimer);
-    saveProgress();
+    // Its progress changed: refresh the item, its show and Continue once saved.
+    const played = item;
+    void saveProgress().finally(() => played && progressChanged(played));
+    if (pip && document.pictureInPictureEnabled) {
+      pipHandoff = true;
+      setTimeout(() => {
+        if (!pipHandoff) return; // the next player took it
+        pipHandoff = false;
+        document.exitPictureInPicture().catch(() => {});
+      });
+    }
     if (video) {
       video.removeAttribute("src");
       video.load(); // closes the HTTP stream so the server stops ffmpeg
@@ -300,13 +484,18 @@
     onerror={onError}
     onended={onEnded}
     onpause={saveProgress}
+    use:pipEvents
   >
     {#key subSrc}
       {#if subSrc}<track kind="subtitles" src={subSrc} srclang={subtitle?.language ?? "und"} label={subtitle?.label} use:subtitleTrack />{/if}
     {/key}
   </video>
 
-  {#if cueLines.length}
+  {#if pip}
+    <div class="pointer-events-none absolute inset-0 grid place-content-center text-muted">Playing in picture in picture</div>
+  {/if}
+
+  {#if cueLines.length && !pip}
     <!-- Sits above the seek bar and buttons while they're visible. -->
     <div
       class={[
@@ -329,6 +518,43 @@
       <p>{error}</p>
       {#if errorDetail}<p class="text-sm text-muted">{errorDetail}</p>{/if}
       <Button onclick={back}>Back</Button>
+    </div>
+  {/if}
+
+  {#if inIntro && intro && !showNext}
+    <div class={["absolute right-6 transition-[bottom] duration-250", controls ? "bottom-[130px]" : "bottom-[6%]"]}>
+      <Button onclick={() => intro && seek(intro.end)}>Skip intro</Button>
+    </div>
+  {/if}
+
+  {#if showNext && next}
+    <div
+      class={[
+        "absolute right-6 grid w-[300px] gap-2.5 rounded-xl border border-line bg-black/80 p-3 backdrop-blur transition-[bottom] duration-250",
+        controls ? "bottom-[130px]" : "bottom-[6%]",
+      ]}
+      role="dialog"
+      aria-label="Next episode"
+    >
+      <div class="flex items-center gap-3">
+        <div class="aspect-video w-24 shrink-0 overflow-hidden rounded-md bg-surface-3">
+          {#if next.meta?.has_backdrop}
+            <img class="block size-full object-cover" src={artUrl(next.id, "backdrop")} alt="" />
+          {:else if next.has_thumbnail}
+            <img class="block size-full object-cover" src={thumbUrl(next.id)} alt="" />
+          {/if}
+        </div>
+        <div class="min-w-0">
+          <div class="text-xs tracking-wide text-muted uppercase">Next episode</div>
+          <div class="truncate font-semibold" title={itemTitle(next)}>{episodeLabel(next)} · {itemTitle(next)}</div>
+        </div>
+      </div>
+      <div class="flex gap-2">
+        <Button variant="primary" class="flex-1" onclick={playNext}>
+          {autoplay ? `Play in ${countdown}s` : "Play next"}
+        </Button>
+        <Button onclick={() => (creditsDismissed = true)}>Watch credits</Button>
+      </div>
     </div>
   {/if}
 
@@ -406,6 +632,9 @@
         {/if}
       </div>
 
+      {#if canPip}
+        <Button variant="ghost" title="Picture in picture (P)" aria-pressed={pip} onclick={togglePip}>⧉</Button>
+      {/if}
       <Button variant="ghost" onclick={fullscreen}>⛶</Button>
     </div>
   </div>

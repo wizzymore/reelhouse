@@ -1,27 +1,22 @@
 <script lang="ts">
-  import { api } from "../api/client";
-  import type { HomeResponse } from "../api/gen/HomeResponse";
+  import { createQuery } from "@tanstack/svelte-query";
+  import { queries } from "../api/queries";
   import MediaCard from "../components/MediaCard.svelte";
   import Shelf from "../components/Shelf.svelte";
   import { Button, Card } from "../lib/ui";
   import { href } from "../router.svelte";
-  import { live } from "../store.svelte";
 
-  let data = $state<HomeResponse | null>(null);
-  let error = $state("");
-
-  $effect(() => {
-    void live.version; // re-fetch when libraries change
-    api.home().then((d) => (data = d), (e) => (error = String(e)));
-  });
+  const home = createQuery(() => queries.home());
+  const libraries = createQuery(() => queries.libraries());
+  const data = $derived(home.data);
 </script>
 
-{#if error}
-  <p class="text-danger">{error}</p>
+{#if home.error}
+  <p class="text-danger">{home.error}</p>
 {:else if data}
   <span data-ready hidden></span>
   <div class="space-y-8">
-    {#if live.libraries.length === 0}
+    {#if libraries.data?.length === 0}
       <Card class="grid max-w-[520px] justify-items-start gap-2">
         <h2>Welcome to Reelhouse</h2>
         <p class="text-muted">Add a folder with movies, shows, music or audiobooks to get started.</p>

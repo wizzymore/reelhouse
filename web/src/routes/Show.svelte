@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { api, artUrl, groupArtUrl } from "../api/client";
+  import { createQuery } from "@tanstack/svelte-query";
+  import { artUrl, groupArtUrl } from "../api/client";
+  import { createSetWatched, queries } from "../api/queries";
   import Thumb from "../components/Thumb.svelte";
   import MatchDialog from "../components/MatchDialog.svelte";
   import Cast from "../components/Cast.svelte";
@@ -7,22 +9,15 @@
   import { href, morphKey } from "../router.svelte";
   import { Badge, Button } from "../lib/ui";
   import { itemTitle, rating } from "../meta";
-  import { live } from "../store.svelte";
   import { progressFraction, runtime } from "../format";
 
   let { library, show }: { library: number; show: string } = $props();
-  let episodes = $state<MediaItem[]>([]);
-  let loaded = $state(false);
+  const items = createQuery(() => queries.libraryItems(library));
+  const episodes = $derived((items.data ?? []).filter((i) => (i.show_title ?? "Unknown show") === show));
+  const loaded = $derived(items.isSuccess);
+  const setWatched = createSetWatched();
   /** The poster and name move here from the show's card (router.svelte.ts). */
   const morph = $derived(morphKey({ name: "show", library, show }));
-
-  $effect(() => {
-    void live.version;
-    api.libraryItems(library).then((items) => {
-      episodes = items.filter((i) => (i.show_title ?? "Unknown show") === show);
-      loaded = true;
-    });
-  });
 
   const seasons = $derived.by(() => {
     const map = new Map<number, MediaItem[]>();
@@ -36,9 +31,8 @@
   const info = $derived(episodes.find((e) => e.group)?.group ?? null);
   let matching = $state(false);
 
-  async function toggleWatched(e: MediaItem) {
-    await api.progress(e.id, { position_secs: 0, duration_secs: null, watched: !e.progress?.watched });
-    live.version++;
+  function toggleWatched(e: MediaItem) {
+    setWatched.mutate({ items: [e], watched: !e.progress?.watched });
   }
 </script>
 

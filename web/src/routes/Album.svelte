@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { api, thumbUrl } from "../api/client";
+  import { createQuery } from "@tanstack/svelte-query";
+  import { thumbUrl } from "../api/client";
+  import { createSetWatched, queries } from "../api/queries";
   import type { MediaItem } from "../api/gen/MediaItem";
   import MatchDialog from "../components/MatchDialog.svelte";
   import { Badge, Button } from "../lib/ui";
   import { groupCoverUrl } from "../meta";
   import { href, morphKey } from "../router.svelte";
-  import { live } from "../store.svelte";
   import { duration, runtime } from "../format";
   import {
     albumOf,
@@ -20,21 +21,18 @@
 
   /** An album of a music library, or a book of an audiobook library. */
   let { library, artist, album }: { library: number; artist: string; album: string } = $props();
-  let tracks = $state<MediaItem[]>([]);
-  let loaded = $state(false);
+  const items = createQuery(() => queries.libraryItems(library));
+  const libraries = createQuery(() => queries.libraries());
+  const tracks = $derived(
+    (items.data ?? []).filter((t) => {
+      const a = albumOf(t);
+      return a.artist === artist && a.album === album;
+    }),
+  );
+  const loaded = $derived(items.isSuccess);
+  const setWatched = createSetWatched();
 
-  const book = $derived(live.libraries.find((l) => l.id === library)?.kind === "audiobooks");
-
-  $effect(() => {
-    void live.version;
-    api.libraryItems(library).then((items) => {
-      tracks = items.filter((t) => {
-        const a = albumOf(t);
-        return a.artist === artist && a.album === album;
-      });
-      loaded = true;
-    });
-  });
+  const book = $derived(libraries.data?.find((l) => l.id === library)?.kind === "audiobooks");
 
   const cover = $derived(tracks.find((t) => t.has_thumbnail));
   /** The album's or book's details, once looked up. */
@@ -63,11 +61,8 @@
     else playTracks(tracks, 0, { book: true, start });
   }
 
-  async function markFinished(done: boolean) {
-    await Promise.all(
-      tracks.map((t) => api.progress(t.id, { position_secs: 0, duration_secs: null, watched: done })),
-    );
-    live.version++;
+  function markFinished(done: boolean) {
+    setWatched.mutate({ items: tracks, watched: done });
   }
 </script>
 

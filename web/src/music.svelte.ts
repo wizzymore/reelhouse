@@ -9,7 +9,7 @@ import type { MediaItem } from "./api/gen/MediaItem";
 import type { PlaybackDecision } from "./api/gen/PlaybackDecision";
 import { detectCaps } from "./caps";
 import { href } from "./router.svelte";
-import { live } from "./store.svelte";
+import { progressChanged } from "./api/queries";
 
 export const music = $state({
   queue: [] as MediaItem[],
@@ -123,7 +123,7 @@ async function saveProgress(watched: boolean | null = null) {
     watched: watched ?? false,
     updated_at: Math.floor(Date.now() / 1000),
   };
-  live.version++;
+  progressChanged(t);
 }
 
 export function setRate(r: number) {
@@ -243,7 +243,10 @@ function mediaSession(t: MediaItem) {
   });
 }
 
-if ("mediaSession" in navigator) {
+/** The music player's media keys and system controls. The video player
+ *  takes them over while it's open and gives them back with this. */
+export function musicMediaSession() {
+  if (!("mediaSession" in navigator)) return;
   const ms = navigator.mediaSession;
   ms.setActionHandler("play", () => void audio.play());
   ms.setActionHandler("pause", () => audio.pause());
@@ -252,7 +255,12 @@ if ("mediaSession" in navigator) {
   ms.setActionHandler("seekto", (d) => d.seekTime != null && seek(d.seekTime));
   ms.setActionHandler("seekbackward", (d) => skip(-(d.seekOffset ?? 15)));
   ms.setActionHandler("seekforward", (d) => skip(d.seekOffset ?? 30));
+  ms.setPositionState();
+  ms.playbackState = "none";
+  if (music.queue[music.index]) mediaSession(music.queue[music.index]);
+  else ms.metadata = null;
 }
+musicMediaSession();
 
 audio.addEventListener("timeupdate", () => {
   if (!audio.getAttribute("src")) return;

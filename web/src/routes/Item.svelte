@@ -1,5 +1,9 @@
 <script lang="ts">
+  import { createMutation, createQuery } from "@tanstack/svelte-query";
   import { api, artUrl } from "../api/client";
+  import { createSetWatched, keys, queries } from "../api/queries";
+  import { isActive } from "../live";
+  import { queryClient } from "../query";
   import Thumb from "../components/Thumb.svelte";
   import Poster from "../components/Poster.svelte";
   import MatchDialog from "../components/MatchDialog.svelte";
@@ -7,38 +11,28 @@
   import MediaCard from "../components/MediaCard.svelte";
   import Shelf from "../components/Shelf.svelte";
   import { backdropUrl, itemTitle, itemYear, rating, showTitle } from "../meta";
-  import type { MediaItem } from "../api/gen/MediaItem";
   import type { OptimizeProfile } from "../api/gen/OptimizeProfile";
-  import type { PlaybackDecision } from "../api/gen/PlaybackDecision";
   import { detectCaps } from "../caps";
   import { bytes, duration, episodeLabel, resolution, runtime } from "../format";
   // Movies: poster, title and year move here from their card (router.svelte.ts).
   import { href, morphKey } from "../router.svelte";
   import { Badge, Button, Card, DescriptionList, Select } from "../lib/ui";
-  import { live } from "../store.svelte";
 
   let { id }: { id: number } = $props();
-  let item = $state<MediaItem | null>(null);
-  let decision = $state<PlaybackDecision | null>(null);
-  let error = $state("");
+  const itemQuery = createQuery(() => queries.item(id));
+  const item = $derived(itemQuery.data ?? null);
+  // How *this* device would play it, once the item is known.
+  const playback = createQuery(() => ({ ...queries.playback(id), enabled: itemQuery.isSuccess }));
+  const decision = $derived(playback.data ?? null);
+  const similarQuery = createQuery(() => queries.similar(id));
+  const similar = $derived(similarQuery.data ?? []);
+  const jobs = createQuery(() => queries.jobs());
+  let actionError = $state("");
+  const error = $derived(itemQuery.error ? String(itemQuery.error) : actionError);
   let profile = $state<OptimizeProfile>("h264_aac");
   let matching = $state(false);
-  let similar = $state<MediaItem[]>([]);
 
-  $effect(() => {
-    void live.version;
-    api.similar(id).then(
-      (s) => (similar = s),
-      () => (similar = []),
-    );
-    api.item(id).then(async (i) => {
-      item = i;
-      // Show how *this* client would play it.
-      decision = await api.playback(id, { caps: detectCaps(), audio_track: null, force_transcode: false }).catch(() => null);
-    }, (e) => (error = String(e)));
-  });
-
-  const job = $derived(live.jobs.find((j) => j.item_id === id && (j.status === "running" || j.status === "queued")));
+  const job = $derived(jobs.data?.find((j) => j.item_id === id && isActive(j)));
   const resumeAt = $derived(item?.progress && !item.progress.watched && item.progress.position_secs > 30 ? item.progress.position_secs : 0);
 
   // Prefer a profile this client can play directly.
@@ -47,22 +41,21 @@
     profile = caps.video_codecs.includes("h264") && caps.audio_codecs.includes("aac") ? "h264_aac" : "av1_opus";
   });
 
-  async function optimize() {
-    try {
-      await api.optimize(id, profile);
-    } catch (e) {
-      error = String(e);
-    }
-  }
+  // The job shows up through the server's events (src/live.ts).
+  const optimizeMutation = createMutation(() => ({
+    mutationFn: () => api.optimize(id, profile),
+    onError: (e) => (actionError = String(e)),
+  }));
+  const removeOptimizedMutation = createMutation(() => ({
+    mutationFn: () => api.deleteOptimized(id),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: keys.item(id) }),
+  }));
+  const watchedMutation = createSetWatched();
 
-  async function removeOptimized() {
-    await api.deleteOptimized(id);
-    live.version++;
-  }
-
-  async function setWatched(watched: boolean) {
-    await api.progress(id, { position_secs: 0, duration_secs: null, watched });
-    live.version++;
+  const optimize = () => optimizeMutation.mutate();
+  const removeOptimized = () => removeOptimizedMutation.mutate();
+  function setWatched(watched: boolean) {
+    if (item) watchedMutation.mutate({ items: [item], watched });
   }
 
   const modeLabel: Record<string, string> = {
