@@ -3,6 +3,7 @@
 // tracks (songs, or the parts of a book). Books also save the listening
 // position, resume, and have chapters, speed and a sleep timer.
 
+import { SKIP_SECS } from "./lib/skip";
 import { api, thumbUrl, url } from "./api/client";
 import type { Chapter } from "./api/gen/Chapter";
 import type { MediaItem } from "./api/gen/MediaItem";
@@ -253,8 +254,8 @@ export function musicMediaSession() {
   ms.setActionHandler("nexttrack", next);
   ms.setActionHandler("previoustrack", prev);
   ms.setActionHandler("seekto", (d) => d.seekTime != null && seek(d.seekTime));
-  ms.setActionHandler("seekbackward", (d) => skip(-(d.seekOffset ?? 15)));
-  ms.setActionHandler("seekforward", (d) => skip(d.seekOffset ?? 30));
+  ms.setActionHandler("seekbackward", (d) => skip(-(d.seekOffset ?? SKIP_SECS)));
+  ms.setActionHandler("seekforward", (d) => skip(d.seekOffset ?? SKIP_SECS));
   ms.setPositionState();
   ms.playbackState = "none";
   if (music.queue[music.index]) mediaSession(music.queue[music.index]);

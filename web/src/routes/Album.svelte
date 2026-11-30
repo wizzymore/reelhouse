@@ -4,7 +4,7 @@
   import { createSetWatched, queries } from "../api/queries";
   import type { MediaItem } from "../api/gen/MediaItem";
   import MatchDialog from "../components/MatchDialog.svelte";
-  import { Badge, Button } from "../lib/ui";
+  import { Badge, Button, Icon } from "../lib/ui";
   import { groupCoverUrl } from "../meta";
   import { href, morphKey } from "../router.svelte";
   import { duration, runtime } from "../format";
@@ -127,13 +127,13 @@
     {/if}
     <div class="mt-4 flex flex-wrap gap-2.5">
       {#if playingHere}
-        <Button variant="primary" onclick={toggle}>{music.playing ? "❚❚ Pause" : "▶ Resume"}</Button>
+        <Button variant="primary" onclick={toggle}><Icon name={music.playing ? "pause" : "play"} class="size-4" />{music.playing ? "Pause" : "Resume"}</Button>
       {:else if book}
         <Button variant="primary" disabled={!tracks.length} onclick={() => playBook(tracks)}>
-          ▶ {started ? "Resume" : finished ? "Listen again" : "Listen"}
+          <Icon name="play" class="size-4" />{started ? "Resume" : finished ? "Listen again" : "Listen"}
         </Button>
       {:else}
-        <Button variant="primary" disabled={!tracks.length} onclick={() => playTracks(tracks)}>▶ Play</Button>
+        <Button variant="primary" disabled={!tracks.length} onclick={() => playTracks(tracks)}><Icon name="play" class="size-4" />Play</Button>
       {/if}
       {#if book}
         {#if started && !playingHere}

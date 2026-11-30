@@ -16,7 +16,7 @@
   import { bytes, duration, episodeLabel, resolution, runtime } from "../format";
   // Movies: poster, title and year move here from their card (router.svelte.ts).
   import { href, morphKey } from "../router.svelte";
-  import { Badge, Button, Card, DescriptionList, Select } from "../lib/ui";
+  import { Badge, Button, Card, DescriptionList, Icon, Select } from "../lib/ui";
 
   let { id }: { id: number } = $props();
   const itemQuery = createQuery(() => queries.item(id));
@@ -134,10 +134,10 @@
 
       <div class="my-1.5 flex flex-wrap items-center gap-2.5">
         {#if resumeAt}
-          <Button variant="primary" href={href({ name: "play", id })}>▶ Resume from {duration(resumeAt)}</Button>
+          <Button variant="primary" href={href({ name: "play", id })}><Icon name="play" class="size-4" />Resume from {duration(resumeAt)}</Button>
           <Button href={href({ name: "play", id, from: 0 })}>Start over</Button>
         {:else}
-          <Button variant="primary" href={href({ name: "play", id })}>▶ Play</Button>
+          <Button variant="primary" href={href({ name: "play", id })}><Icon name="play" class="size-4" />Play</Button>
         {/if}
         <Button onclick={() => setWatched(!item?.progress?.watched)}>
           {item.progress?.watched ? "Mark unwatched" : "Mark watched"}

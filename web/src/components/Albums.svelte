@@ -5,6 +5,7 @@
   // Cover and title move to the album's page (router.svelte.ts).
   import { morphKey } from "../router.svelte";
   import MediaGrid from "./MediaGrid.svelte";
+  import { Icon } from "../lib/ui";
   import { groupCoverUrl } from "../meta";
 
   /** Tracks of a music library, in album order (as the server sends them). */
@@ -78,7 +79,7 @@
         <button
           class="grid size-8 shrink-0 cursor-pointer place-content-center rounded-full bg-accent text-sm text-accent-ink opacity-0 transition group-hover:opacity-100 focus:opacity-100"
           title={books ? "Listen" : "Play album"}
-          onclick={() => (books ? playBook(a.tracks) : playTracks(a.tracks))}>▶</button
+          onclick={() => (books ? playBook(a.tracks) : playTracks(a.tracks))}><Icon name="play" class="size-4" /></button
         >
       </div>
     </div>

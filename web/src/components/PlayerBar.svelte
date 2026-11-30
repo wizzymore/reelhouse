@@ -1,5 +1,7 @@
 <script lang="ts">
   import { thumbUrl } from "../api/client";
+  import { SKIP_SECS } from "../lib/skip";
+  import { Icon } from "../lib/ui";
   import { duration } from "../format";
   import {
     albumHref,
@@ -68,26 +70,26 @@
     <div class="grid justify-items-center gap-1">
       <div class="flex items-center gap-2">
         {#if music.book}
-          <button class={btn} title="Previous chapter" onclick={prevChapter}>⏮</button>
-          <button class={btn} title="Back 15 seconds" onclick={() => skip(-15)}>↺15</button>
+          <button class={btn} title="Previous chapter" onclick={prevChapter}><Icon name="previous" class="size-5" /></button>
+          <button class={btn} title="Back {SKIP_SECS} seconds" onclick={() => skip(-SKIP_SECS)}><Icon name="back10" /></button>
         {:else}
-          <button class={btn} title="Previous" onclick={prev}>⏮</button>
+          <button class={btn} title="Previous" onclick={prev}><Icon name="previous" class="size-5" /></button>
         {/if}
         <button
           class="grid size-10 cursor-pointer place-content-center rounded-full bg-fg text-surface"
           title={music.playing ? "Pause" : "Play"}
-          onclick={toggle}>{music.playing ? "❚❚" : "▶"}</button
+          onclick={toggle}><Icon name={music.playing ? "pause" : "play"} class="size-5" /></button
         >
         {#if music.book}
-          <button class={btn} title="Forward 30 seconds" onclick={() => skip(30)}>30↻</button>
+          <button class={btn} title="Forward {SKIP_SECS} seconds" onclick={() => skip(SKIP_SECS)}><Icon name="forward10" /></button>
           <button
             class={btn}
             title="Next chapter"
             disabled={chapterIndex() >= chapters().length - 1 && music.index >= music.queue.length - 1}
-            onclick={nextChapter}>⏭</button
+            onclick={nextChapter}><Icon name="next" class="size-5" /></button
           >
         {:else}
-          <button class={btn} title="Next" disabled={music.index >= music.queue.length - 1} onclick={next}>⏭</button>
+          <button class={btn} title="Next" disabled={music.index >= music.queue.length - 1} onclick={next}><Icon name="next" class="size-5" /></button>
         {/if}
       </div>
       <div class="flex w-full items-center gap-2 text-xs text-muted tabular-nums">
@@ -137,7 +139,7 @@
       {:else}
         <span>{music.index + 1} / {music.queue.length}</span>
       {/if}
-      <button class={btn} title="Stop" onclick={stop}>✕</button>
+      <button class={btn} title="Stop" onclick={stop}><Icon name="close" class="size-5" /></button>
     </div>
   </div>
 {/if}

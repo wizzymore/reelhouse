@@ -12,13 +12,18 @@
   import { progressChanged, queries } from "../api/queries";
   import { queryClient } from "../query";
   import type { MediaItem } from "../api/gen/MediaItem";
+  import type { AudioTrack } from "../api/gen/AudioTrack";
+  import type { ShowSubtitlePref } from "../api/gen/ShowSubtitlePref";
+  import type { SubtitleTrack } from "../api/gen/SubtitleTrack";
   import type { PlaybackDecision } from "../api/gen/PlaybackDecision";
-  import { detectCaps } from "../caps";
+  import { detectCaps, nativeHls } from "../caps";
   import { displayTitle, duration as fmt, episodeLabel } from "../format";
   import { autoplayNext, creditsStart, FALLBACK_SECS, introRange, nextCountdown } from "../episodes";
   import { itemTitle } from "../meta";
   import { go } from "../router.svelte";
-  import { Button, Menu, MenuItem } from "../lib/ui";
+  import { Button, Icon, Menu, MenuItem } from "../lib/ui";
+  import { SKIP_SECS } from "../lib/skip";
+  import StreamDebug from "../components/StreamDebug.svelte";
 
   let { id, from = null }: { id: number; from?: number | null } = $props();
 
@@ -36,8 +41,13 @@
   let volume = $state(Number(localStorage.getItem("reelhouse.volume") ?? "1"));
   let muted = $state(false);
   let buffering = $state(true);
+  /** Streaming diagnostics overlay (Ctrl+Alt+Shift+D). */
+  let debug = $state(false);
   let controls = $state(true);
-  let menu = $state<"subs" | "audio" | "info" | null>(null);
+  let menu = $state<"tracks" | "speed" | "info" | null>(null);
+  const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+  /** Playback speed for movies and episodes (this device). */
+  let rate = $state(Number(localStorage.getItem("reelhouse.videoRate") ?? "1") || 1);
   let subIndex = $state<number | null>(null);
   /** Lines of the subtitle cues showing right now (we render them ourselves). */
   let cueLines = $state<string[]>([]);
@@ -67,6 +77,14 @@
   }
   let audioTrack = $state<number | null>(null);
   let scrub = $state<number | null>(null);
+  /** Downloaded parts of the video, in real seconds (shown on the seek bar). */
+  let buffered = $state<[number, number][]>([]);
+  function updateBuffered() {
+    if (!video) return;
+    const r = video.buffered;
+    // Like the position: a live stream's clock starts at 0 at `offset`.
+    buffered = Array.from({ length: r.length }, (_, i) => [offset + r.start(i), offset + r.end(i)]);
+  }
   let fallbackTried = false;
   /** HLS failed once in this player: use progressive streams from now on. */
   let hlsFailed = false;
@@ -90,10 +108,23 @@
 
   let sourceToken = 0;
 
+  /** How far ahead hls.js downloads: about what Netflix keeps (~4 min). If
+   *  the browser runs out of media memory first (high bitrates), hls.js
+   *  lowers its target and carries on. */
+  const BUFFER_AHEAD_SECS = 240;
+  /** hls.js, for HLS streams where the browser has no HLS player of its own. */
+  let hls: import("hls.js").default | null = null;
+
+  function stopHls() {
+    hls?.destroy();
+    hls = null;
+  }
+
   async function setSource(t: number) {
     if (!video || !decision) return;
     const token = ++sourceToken;
     buffering = true;
+    stopHls();
     if (decision.native_seek) {
       offset = 0;
       video.src = url(decision.url);
@@ -112,7 +143,32 @@
         if (token !== sourceToken || !video) return; // a newer seek won
       }
       offset = zero;
-      video.src = url(decision.url) + `&start=${start.toFixed(2)}`;
+      const src = url(decision.url) + `&start=${start.toFixed(2)}`;
+      if (decision.mime === "application/vnd.apple.mpegurl" && !nativeHls()) {
+        const { default: Hls } = await import("hls.js");
+        if (token !== sourceToken || !video) return;
+        const h = new Hls({
+          // The playlist grows while ffmpeg runs (EVENT): start at its
+          // beginning (our seek point), not near its end as for live TV.
+          startPosition: 0,
+          maxBufferLength: BUFFER_AHEAD_SECS,
+          maxMaxBufferLength: BUFFER_AHEAD_SECS,
+          // hls.js also stops at 60 MB by default; let the seconds decide.
+          maxBufferSize: 1000 * 1000 * 1000,
+          // Keep little behind the playhead: the memory is better spent ahead.
+          backBufferLength: 30,
+        });
+        h.on(Hls.Events.ERROR, (_, d) => {
+          if (!d.fatal || hls !== h) return;
+          console.warn(`hls.js: ${d.type} ${d.details}`);
+          stopHls();
+          errorDetail = `hls.js: ${d.details}`;
+          onError(); // falls back to a progressive stream
+        });
+        hls = h;
+        h.loadSource(src);
+        h.attachMedia(video);
+      } else video.src = src;
     }
     video.play().catch(() => {});
   }
@@ -150,6 +206,7 @@
     return !!v.webkitSupportsPresentationMode?.("picture-in-picture");
   });
   let pip = $state(false);
+  let isFullscreen = $state(false);
 
   async function togglePip() {
     const v = video as WebKitVideo | undefined;
@@ -257,9 +314,26 @@
     else go({ name: "item", id });
   }
 
-  /** Remember the chosen tracks for this video (server-side, so any device). */
+  /** Remember the chosen tracks for this video (server-side, so any device).
+   *  For an episode the server also remembers the subtitles for its show. */
   function saveTracks() {
-    void api.setTracks(id, { subtitle: subIndex ?? -1, audio_track: audioTrack }).catch(() => {});
+    void api
+      .setTracks(id, { subtitle: subIndex ?? -1, audio_track: audioTrack })
+      // Cached episodes (the next one is often loaded already) carry the old
+      // show choice: fetch them again when played.
+      .then(() => queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] === "item" && q.queryKey.length === 2 }))
+      .catch(() => {});
+  }
+
+  /** The track matching a show's subtitle choice: same language, forced flag and title, else language and
+   *  forced flag, else language. */
+  function showSubtitle(tracks: SubtitleTrack[], pref: ShowSubtitlePref) {
+    const lang = tracks.filter((t) => t.language === pref.language);
+    return (
+      lang.find((t) => t.forced === pref.forced && t.title === pref.title) ??
+      lang.find((t) => t.forced === pref.forced) ??
+      lang[0]
+    );
   }
 
   function chooseSubtitle(index: number | null) {
@@ -267,6 +341,31 @@
     menu = null;
     saveTracks();
   }
+
+  /** A row of the audio & subtitles panel: the chosen one bright, the rest dimmed. */
+  const trackRow = (on: boolean) =>
+    [
+      "flex cursor-pointer items-center gap-3 rounded-md py-2 pr-3 text-left text-lg hover:bg-white/10 hover:text-white",
+      on ? "text-white" : "text-white/60",
+    ].join(" ");
+
+  const languageNames = new Intl.DisplayNames(undefined, { type: "language" });
+  /** "English" for "eng"/"en"; the code itself if the browser doesn't know it. */
+  function languageName(code: string) {
+    try {
+      return languageNames.of(code) ?? code;
+    } catch {
+      return code;
+    }
+  }
+
+  function audioLabel(a: AudioTrack) {
+    const lang = a.language && a.language !== "und" ? languageName(a.language) : null;
+    if (a.title && lang && !a.title.toLowerCase().includes(lang.toLowerCase())) return `${lang} – ${a.title}`;
+    return a.title ?? lang ?? `Track ${a.index + 1}`;
+  }
+
+  const channelLabel = (n: number) => (n === 6 ? "5.1" : n === 8 ? "7.1" : `${n} ch`);
 
   async function switchAudio(index: number) {
     audioTrack = index;
@@ -301,6 +400,11 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.ctrlKey && e.altKey && e.shiftKey && e.code === "KeyD") {
+      e.preventDefault();
+      debug = !debug;
+      return;
+    }
     if ((e.target as HTMLElement)?.tagName === "INPUT" && (e.target as HTMLInputElement).type !== "range") return;
     poke();
     switch (e.key) {
@@ -310,10 +414,10 @@
         toggle();
         break;
       case "ArrowLeft":
-        seek(position - 10);
+        seek(position - SKIP_SECS);
         break;
       case "ArrowRight":
-        seek(position + 10);
+        seek(position + SKIP_SECS);
         break;
       case "ArrowUp":
         volume = Math.min(1, volume + 0.1);
@@ -353,6 +457,15 @@
     localStorage.setItem("reelhouse.volume", String(volume));
   });
 
+  // A new source (live streams get one on every seek) starts at the default
+  // rate, so set that too.
+  $effect(() => {
+    if (!video) return;
+    video.defaultPlaybackRate = rate;
+    video.playbackRate = rate;
+    localStorage.setItem("reelhouse.videoRate", String(rate));
+  });
+
   // System media controls and the browser's picture-in-picture window. A
   // live (remux/transcode) stream's own timeline starts at the seek point
   // and only lasts as far as it has arrived, so tell them the real position
@@ -362,8 +475,8 @@
     ms.setActionHandler("play", () => video?.play().catch(() => {}));
     ms.setActionHandler("pause", () => video?.pause());
     ms.setActionHandler("seekto", (d) => d.seekTime != null && seek(d.seekTime));
-    ms.setActionHandler("seekbackward", (d) => seek(position - (d.seekOffset ?? 10)));
-    ms.setActionHandler("seekforward", (d) => seek(position + (d.seekOffset ?? 10)));
+    ms.setActionHandler("seekbackward", (d) => seek(position - (d.seekOffset ?? SKIP_SECS)));
+    ms.setActionHandler("seekforward", (d) => seek(position + (d.seekOffset ?? SKIP_SECS)));
     ms.setActionHandler("previoustrack", null);
     ms.setActionHandler("nexttrack", () => playNext());
   }
@@ -383,7 +496,7 @@
     if (!ms || !total) return;
     void paused; // resend the exact position on pause and play
     try {
-      ms.setPositionState({ duration: total, position: Math.min(Math.max(0, position), total), playbackRate: 1 });
+      ms.setPositionState({ duration: total, position: Math.min(Math.max(0, position), total), playbackRate: rate });
     } catch {
       // Older browsers reject some values; the controls just show less.
     }
@@ -409,12 +522,18 @@
         );
       const resume = item.progress && !item.progress.watched ? item.progress.position_secs : 0;
       const startAt = from ?? (resume > 30 ? resume - 3 : 0);
-      // The tracks chosen last time this video was played, else the file's defaults.
+      // The tracks chosen last time this video was played; else, for an
+      // episode, the kind of subtitles last chosen for its show; else the
+      // file's defaults.
       const prefs = item.track_prefs;
       const textSubs = item.info?.subtitle_tracks.filter((s) => s.text_based) ?? [];
       const savedSub = prefs?.subtitle;
+      const show = item.show_subtitle;
+      const showMatch = show && !show.off ? showSubtitle(textSubs, show) : undefined;
       if (savedSub === -1) subIndex = null;
       else if (savedSub != null && textSubs.some((s) => s.index === savedSub)) subIndex = savedSub;
+      else if (show?.off) subIndex = null;
+      else if (showMatch) subIndex = showMatch.index;
       else subIndex = textSubs.find((s) => s.forced || s.default)?.index ?? null;
       audioTrack = prefs?.audio_track ?? null;
       await load(Math.max(0, startAt));
@@ -440,6 +559,7 @@
         document.exitPictureInPicture().catch(() => {});
       });
     }
+    stopHls();
     if (video) {
       video.removeAttribute("src");
       video.load(); // closes the HTTP stream so the server stops ffmpeg
@@ -458,6 +578,7 @@
 </script>
 
 <svelte:window onkeydown={onKey} />
+<svelte:document onfullscreenchange={() => (isFullscreen = !!document.fullscreenElement)} />
 <span data-ready hidden></span>
 
 <div
@@ -481,6 +602,9 @@
     onwaiting={() => (buffering = true)}
     onplaying={() => (buffering = false)}
     oncanplay={() => (buffering = false)}
+    onprogress={updateBuffered}
+    ontimeupdate={updateBuffered}
+    onemptied={() => (buffered = [])}
     onerror={onError}
     onended={onEnded}
     onpause={saveProgress}
@@ -490,6 +614,19 @@
       {#if subSrc}<track kind="subtitles" src={subSrc} srclang={subtitle?.language ?? "und"} label={subtitle?.label} use:subtitleTrack />{/if}
     {/key}
   </video>
+
+  {#if debug}
+    <StreamDebug
+      {video}
+      {item}
+      {decision}
+      {offset}
+      subtitle={subIndex}
+      {audioTrack}
+      error={error || errorDetail}
+      onclose={() => (debug = false)}
+    />
+  {/if}
 
   {#if pip}
     <div class="pointer-events-none absolute inset-0 grid place-content-center text-muted">Playing in picture in picture</div>
@@ -561,7 +698,10 @@
   <div
     class="absolute inset-x-0 top-0 flex items-center gap-4 bg-linear-to-b from-black/80 to-transparent px-6 py-4 transition-opacity duration-250 group-[.controls-hidden]/player:pointer-events-none group-[.controls-hidden]/player:opacity-0"
   >
-    <Button variant="ghost" onclick={back}>← Back</Button>
+    <Button variant="ghost" class="pl-2" onclick={back}>
+      <Icon name="back" class="size-5" />
+      Back
+    </Button>
     <div class="text-lg font-semibold">{item ? displayTitle(item) : ""}</div>
   </div>
 
@@ -570,55 +710,133 @@
   >
     <div class="flex items-center gap-3 text-sm tabular-nums">
       <span>{fmt(scrub ?? position)}</span>
-      <input
-        class="flex-1"
-        type="range"
-        min="0"
-        max={total || 1}
-        step="1"
-        value={scrub ?? position}
-        oninput={(e) => (scrub = Number(e.currentTarget.value))}
-        onchange={(e) => {
-          seek(Number(e.currentTarget.value));
-          scrub = null;
-        }}
-      />
+      <!-- Our own track (a native range can't show what's buffered): dim
+           bar, white where downloaded, accent where played. The transparent
+           range on top does the dragging and keyboard. -->
+      <div class="relative flex h-4 flex-1 items-center">
+        <div class="pointer-events-none absolute inset-x-[0.4rem] h-1 overflow-hidden rounded-full bg-white/20">
+          {#each buffered as [start, end] (start)}
+            <div
+              class="absolute inset-y-0 bg-white"
+              style:left="{(Math.min(start, total) / (total || 1)) * 100}%"
+              style:width="{((Math.min(end, total) - Math.min(start, total)) / (total || 1)) * 100}%"
+            ></div>
+          {/each}
+          <div
+            class="absolute inset-y-0 left-0 bg-accent"
+            style:width="{(Math.min(scrub ?? position, total) / (total || 1)) * 100}%"
+          ></div>
+        </div>
+        <input
+          class="seek relative w-full"
+          type="range"
+          min="0"
+          max={total || 1}
+          step="1"
+          value={scrub ?? position}
+          oninput={(e) => (scrub = Number(e.currentTarget.value))}
+          onchange={(e) => {
+            seek(Number(e.currentTarget.value));
+            scrub = null;
+          }}
+        />
+      </div>
       <span>-{fmt(Math.max(0, total - (scrub ?? position)))}</span>
     </div>
     <div class="flex flex-wrap items-center gap-2.5">
-      <Button variant="ghost" class="w-12 text-xl" onclick={toggle}>{paused ? "▶" : "❚❚"}</Button>
-      <Button variant="ghost" onclick={() => seek(position - 10)}>−10s</Button>
-      <Button variant="ghost" onclick={() => seek(position + 10)}>+10s</Button>
-      <Button variant="ghost" onclick={() => (muted = !muted)}>{muted || volume === 0 ? "🔇" : "🔊"}</Button>
+      <Button variant="ghost" size="icon" class="size-11" title={paused ? "Play (Space)" : "Pause (Space)"} onclick={toggle}>
+        <Icon name={paused ? "play" : "pause"} class="size-7" />
+      </Button>
+      <Button variant="ghost" size="icon" class="size-11" title="Back {SKIP_SECS} seconds (←)" onclick={() => seek(position - SKIP_SECS)}>
+        <Icon name="back10" class="size-7" />
+      </Button>
+      <Button variant="ghost" size="icon" class="size-11" title="Forward {SKIP_SECS} seconds (→)" onclick={() => seek(position + SKIP_SECS)}>
+        <Icon name="forward10" class="size-7" />
+      </Button>
+      <Button variant="ghost" size="icon" class="size-11" title={muted ? "Unmute" : "Mute"} onclick={() => (muted = !muted)}>
+        <Icon name={muted || volume === 0 ? "volume-off" : volume < 0.5 ? "volume-low" : "volume"} class="size-7" />
+      </Button>
       <input class="w-[100px]" type="range" min="0" max="1" step="0.05" bind:value={volume} />
       <div class="flex-1"></div>
 
+      <!-- Audio and subtitles in one panel, side by side. -->
       <div class="relative">
-        <Button variant="ghost" onclick={() => (menu = menu === "subs" ? null : "subs")}>Subtitles</Button>
-        {#if menu === "subs"}
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-11"
+          title="Audio & subtitles"
+          aria-expanded={menu === "tracks"}
+          onclick={() => (menu = menu === "tracks" ? null : "tracks")}
+        >
+          <Icon name="subtitles" class="size-7" />
+        </Button>
+        {#if menu === "tracks"}
+          <div
+            class="absolute right-0 bottom-14 grid w-[min(640px,calc(100vw-3rem))] grid-cols-2 gap-6 rounded-xl border border-white/15 bg-[#202227]/95 p-6 text-white shadow-2xl backdrop-blur-md"
+          >
+            <section class="grid content-start gap-1">
+              <h3 class="mb-2 pl-9 text-2xl font-semibold">Audio</h3>
+              <div class="grid max-h-[50vh] gap-0.5 overflow-auto">
+                {#each item?.info?.audio_tracks ?? [] as a (a.index)}
+                  {@const on = (audioTrack ?? decision?.audio_track) === a.index}
+                  <button class={trackRow(on)} onclick={() => !on && switchAudio(a.index)}>
+                    <span class="w-6">{#if on}<Icon name="check" class="size-5" />{/if}</span>
+                    <span class="truncate">{audioLabel(a)}</span>
+                    {#if a.channels > 2}<span class="text-sm text-white/50">{channelLabel(a.channels)}</span>{/if}
+                  </button>
+                {:else}
+                  <span class="pl-9 text-white/50">No audio</span>
+                {/each}
+              </div>
+            </section>
+            <section class="grid content-start gap-1">
+              <h3 class="mb-2 pl-9 text-2xl font-semibold">Subtitles</h3>
+              <div class="grid max-h-[50vh] gap-0.5 overflow-auto">
+                <button class={trackRow(subIndex === null)} onclick={() => chooseSubtitle(null)}>
+                  <span class="w-6">{#if subIndex === null}<Icon name="check" class="size-5" />{/if}</span>
+                  <span>Off</span>
+                </button>
+                {#each decision?.subtitles ?? [] as s (s.index)}
+                  <button class={trackRow(subIndex === s.index)} onclick={() => chooseSubtitle(s.index)}>
+                    <span class="w-6">{#if subIndex === s.index}<Icon name="check" class="size-5" />{/if}</span>
+                    <span class="truncate">{s.label}</span>
+                  </button>
+                {/each}
+              </div>
+            </section>
+          </div>
+        {/if}
+      </div>
+
+      <div class="relative">
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-11"
+          title="Playback speed"
+          aria-expanded={menu === "speed"}
+          onclick={() => (menu = menu === "speed" ? null : "speed")}
+        >
+          <Icon name="speed" class="size-7" />
+        </Button>
+        {#if rate !== 1}
+          <span class="pointer-events-none absolute -top-1 -right-1 rounded bg-accent px-1 text-[10px] font-bold text-accent-ink">{rate}×</span>
+        {/if}
+        {#if menu === "speed"}
           <Menu>
-            <MenuItem selected={subIndex === null} onclick={() => chooseSubtitle(null)}>Off</MenuItem>
-            {#each decision?.subtitles ?? [] as s (s.index)}
-              <MenuItem selected={subIndex === s.index} onclick={() => chooseSubtitle(s.index)}>{s.label}</MenuItem>
+            {#each RATES as r (r)}
+              <MenuItem
+                selected={rate === r}
+                onclick={() => {
+                  rate = r;
+                  menu = null;
+                }}>{r === 1 ? "Normal" : `${r}×`}</MenuItem
+              >
             {/each}
           </Menu>
         {/if}
       </div>
-
-      {#if (item?.info?.audio_tracks.length ?? 0) > 1}
-        <div class="relative">
-          <Button variant="ghost" onclick={() => (menu = menu === "audio" ? null : "audio")}>Audio</Button>
-          {#if menu === "audio"}
-            <Menu>
-              {#each item?.info?.audio_tracks ?? [] as a (a.index)}
-                <MenuItem selected={audioTrack === a.index} onclick={() => switchAudio(a.index)}>
-                  {a.title ?? a.language ?? `Track ${a.index + 1}`} · {a.codec} {a.channels}ch
-                </MenuItem>
-              {/each}
-            </Menu>
-          {/if}
-        </div>
-      {/if}
 
       <div class="relative">
         <Button variant="ghost" onclick={() => (menu = menu === "info" ? null : "info")}>Info</Button>
@@ -633,9 +851,50 @@
       </div>
 
       {#if canPip}
-        <Button variant="ghost" title="Picture in picture (P)" aria-pressed={pip} onclick={togglePip}>⧉</Button>
+        <Button variant="ghost" size="icon" class="size-11" title="Picture in picture (P)" aria-pressed={pip} onclick={togglePip}>
+          <Icon name="pip" class="size-7" />
+        </Button>
       {/if}
-      <Button variant="ghost" onclick={fullscreen}>⛶</Button>
+      <Button variant="ghost" size="icon" class="size-11" title={isFullscreen ? "Exit full screen" : "Full screen"} onclick={fullscreen}>
+        <Icon name={isFullscreen ? "fullscreen-exit" : "fullscreen"} class="size-7" />
+      </Button>
     </div>
   </div>
 </div>
+
+<style>
+  /* The seek bar's range only draws its thumb; the track under it is ours. */
+  .seek {
+    appearance: none;
+    height: 1rem;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+  .seek::-webkit-slider-runnable-track {
+    background: transparent;
+  }
+  .seek::-moz-range-track {
+    background: transparent;
+  }
+  .seek::-webkit-slider-thumb {
+    appearance: none;
+    width: 0.8rem;
+    height: 0.8rem;
+    border: 0;
+    border-radius: 9999px;
+    background: var(--color-accent);
+  }
+  .seek::-moz-range-thumb {
+    width: 0.8rem;
+    height: 0.8rem;
+    border: 0;
+    border-radius: 9999px;
+    background: var(--color-accent);
+  }
+  .seek:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+    border-radius: 9999px;
+  }
+</style>

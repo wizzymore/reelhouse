@@ -8,3 +8,4 @@ export { default as MenuItem } from "./MenuItem.svelte";
 export { default as Select } from "./Select.svelte";
 export { default as Spinner } from "./Spinner.svelte";
 export * from "./variants";
+export { default as Icon } from "./Icon.svelte";
