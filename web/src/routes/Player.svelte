@@ -177,7 +177,23 @@
     if (!video || !decision) return;
     t = Math.max(0, Math.min(t, (total || Infinity) - 1));
     if (decision.native_seek) video.currentTime = t;
+    // A live stream covers `offset` up to what has been produced: move
+    // within it, keeping what's buffered. Restart only outside it.
+    else if (inStream(t)) video.currentTime = t - offset;
     else void setSource(t);
+  }
+
+  /** Whether real time `t` is within the current live stream: buffered, or
+   *  (hls.js) in a segment the server has already written. */
+  function inStream(t: number) {
+    if (!video) return false;
+    const local = t - offset;
+    if (local < 0) return false;
+    const r = video.buffered;
+    for (let i = 0; i < r.length; i++) if (local >= r.start(i) && local <= r.end(i)) return true;
+    // The playlist grows as ffmpeg writes; stay a little short of its end.
+    const edge = hls?.levels[0]?.details?.edge;
+    return edge != null && local < edge - 1;
   }
 
   function toggle() {
