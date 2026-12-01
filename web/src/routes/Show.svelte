@@ -7,7 +7,7 @@
   import Cast from "../components/Cast.svelte";
   import type { MediaItem } from "../api/gen/MediaItem";
   import { href, morphKey } from "../router.svelte";
-  import { Badge, Button } from "../lib/ui";
+  import { Badge, Button, Select } from "../lib/ui";
   import { itemTitle, rating } from "../meta";
   import { progressFraction, runtime } from "../format";
 
@@ -22,11 +22,31 @@
   const seasons = $derived.by(() => {
     const map = new Map<number, MediaItem[]>();
     for (const e of episodes) map.set(e.season ?? 0, [...(map.get(e.season ?? 0) ?? []), e]);
-    return [...map.entries()].sort((a, b) => a[0] - b[0]);
+    for (const eps of map.values()) eps.sort((a, b) => (a.episode ?? 0) - (b.episode ?? 0));
+    // Specials (season 0) last.
+    return [...map.entries()].sort((a, b) => (a[0] || Infinity) - (b[0] || Infinity));
+  });
+  /** Every episode in watching order. */
+  const ordered = $derived(seasons.flatMap(([, eps]) => eps));
+
+  /** Where you are in the show: the episode watched or marked most recently — itself if it's
+   *  unfinished, otherwise the first unwatched one after it. With no history (or everything after it
+   *  watched), the first unwatched episode. */
+  const next = $derived.by(() => {
+    let last = -1;
+    for (const [i, e] of ordered.entries()) {
+      if (e.progress && (last < 0 || e.progress.updated_at > ordered[last].progress!.updated_at)) last = i;
+    }
+    if (last >= 0 && !ordered[last].progress!.watched) return ordered[last];
+    return ordered.slice(last + 1).find((e) => !e.progress?.watched) ?? ordered.find((e) => !e.progress?.watched);
   });
 
-  // First unwatched episode, in order.
-  const next = $derived(episodes.find((e) => !e.progress?.watched));
+  /** The season picked in the select; until then, the one you're on. */
+  let picked = $state<{ show: string; season: number } | null>(null);
+  const season = $derived(
+    (picked?.show === show ? picked.season : null) ?? next?.season ?? seasons[0]?.[0] ?? 0,
+  );
+  const seasonEpisodes = $derived(seasons.find(([s]) => s === season)?.[1] ?? []);
   /** The show's details, once looked up (every episode carries them). */
   const info = $derived(episodes.find((e) => e.group)?.group ?? null);
   let matching = $state(false);
@@ -76,11 +96,26 @@
 
 <div class="space-y-8">
   <Cast cast={info?.cast ?? []} />
-  {#each seasons as [season, eps] (season)}
+  {#if seasons.length}
     <section>
-      <h2>Season {season}</h2>
+      <div class="mb-4 flex items-center gap-3">
+        {#if seasons.length > 1}
+          <Select
+            class="text-lg font-semibold"
+            title="Season"
+            value={season}
+            onchange={(ev) => (picked = { show, season: Number(ev.currentTarget.value) })}
+          >
+            {#each seasons as [s, eps] (s)}
+              <option value={s}>{s === 0 ? "Specials" : `Season ${s}`} ({eps.length})</option>
+            {/each}
+          </Select>
+        {:else}
+          <h2 class="m-0">{season === 0 ? "Specials" : `Season ${season}`}</h2>
+        {/if}
+      </div>
       <div class="grid gap-2.5">
-        {#each eps as e (e.id)}
+        {#each seasonEpisodes as e (e.id)}
           <div class="grid grid-cols-[200px_1fr_auto] items-center gap-4 rounded-[10px] p-2 hover:bg-surface-2">
             <a
               class="group relative aspect-video overflow-hidden rounded-lg bg-surface-3"
@@ -117,5 +152,5 @@
         {/each}
       </div>
     </section>
-  {/each}
+  {/if}
 </div>
