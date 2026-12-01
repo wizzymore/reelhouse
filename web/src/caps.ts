@@ -50,6 +50,14 @@ function mseHls(): boolean {
   return !!ms?.isTypeSupported?.('video/mp4; codecs="avc1.42E01E,mp4a.40.2"');
 }
 
+/** WebKitGTK (the Linux desktop app, Epiphany). Its GStreamer player can't seek within a Media Source stream:
+ *  hls.js fails with mediaSourceRequiresReset, and sometimes the seek deadlocks GStreamer with the page's main
+ *  thread, freezing the whole window. Seeks there restart the stream at the new point instead. */
+export function webKitGtk(): boolean {
+  const ua = navigator.userAgent;
+  return /\bLinux\b/.test(ua) && /AppleWebKit/.test(ua) && !/Android/.test(ua) && !isChromium();
+}
+
 function isChromium(): boolean {
   // `userAgentData` only exists in Chromium; the UA check covers older versions.
   return "userAgentData" in navigator || /\b(Chrome|Chromium)\//.test(navigator.userAgent);

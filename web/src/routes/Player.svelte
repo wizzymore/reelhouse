@@ -16,11 +16,11 @@
   import type { ShowSubtitlePref } from "../api/gen/ShowSubtitlePref";
   import type { SubtitleTrack } from "../api/gen/SubtitleTrack";
   import type { PlaybackDecision } from "../api/gen/PlaybackDecision";
-  import { detectCaps, nativeHls } from "../caps";
+  import { detectCaps, nativeHls, webKitGtk } from "../caps";
   import { displayTitle, duration as fmt, episodeLabel } from "../format";
   import { autoplayNext, creditsStart, FALLBACK_SECS, introRange, nextCountdown } from "../episodes";
   import { itemTitle } from "../meta";
-  import { go } from "../router.svelte";
+  import { go, href, type Route } from "../router.svelte";
   import { Button, Icon, Menu, MenuItem } from "../lib/ui";
   import { SKIP_SECS } from "../lib/skip";
   import StreamDebug from "../components/StreamDebug.svelte";
@@ -37,6 +37,15 @@
   // at `offset`; the real position is offset + currentTime.
   let offset = $state(0);
   let cur = $state(0);
+  /** Where the last seek is going, until playback gets there. Meanwhile the
+   *  element's clock says nothing useful: a restarting stream reads 0 at the
+   *  old `offset`, and so does one that hls.js reset after a failed seek. */
+  let target = $state<number | null>(null);
+  /** Playback reached the seek target (a copied stream may begin a few seconds early, on a keyframe). */
+  function settleTarget() {
+    if (target == null || !video || video.seeking || video.readyState < 3) return;
+    if (Math.abs(offset + video.currentTime - target) < 30) target = null;
+  }
   let paused = $state(true);
   let volume = $state(Number(localStorage.getItem("reelhouse.volume") ?? "1"));
   let muted = $state(false);
@@ -92,7 +101,8 @@
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
   let saveTimer: ReturnType<typeof setInterval> | undefined;
 
-  const position = $derived(offset + cur);
+  // Skips, saved progress and the error fallbacks all start from here.
+  const position = $derived(target ?? offset + cur);
   const total = $derived(decision?.duration_secs ?? item?.info?.duration_secs ?? 0);
   const subtitle = $derived(decision?.subtitles.find((s) => s.index === subIndex) ?? null);
   const subSrc = $derived(subtitle ? url(subtitle.url) + (decision?.native_seek ? "" : `?start=${offset.toFixed(3)}`) : "");
@@ -124,6 +134,7 @@
     if (!video || !decision) return;
     const token = ++sourceToken;
     buffering = true;
+    target = t;
     stopHls();
     if (decision.native_seek) {
       offset = 0;
@@ -178,9 +189,12 @@
     t = Math.max(0, Math.min(t, (total || Infinity) - 1));
     if (decision.native_seek) video.currentTime = t;
     // A live stream covers `offset` up to what has been produced: move
-    // within it, keeping what's buffered. Restart only outside it.
-    else if (inStream(t)) video.currentTime = t - offset;
-    else void setSource(t);
+    // within it, keeping what's buffered. Restart only outside it (always on
+    // WebKitGTK, which can't seek within one: see `webKitGtk`).
+    else if (!webKitGtk() && inStream(t)) {
+      target = t;
+      video.currentTime = t - offset;
+    } else void setSource(t);
   }
 
   /** Whether real time `t` is within the current live stream: buffered, or
@@ -324,10 +338,19 @@
     go({ name: "play", id: next.id, from: 0 }, { replace: true });
   }
 
-  function back() {
+  /** Where Back goes: an episode's show, otherwise the video's page. Always there, not the previous history
+   *  entry: opened from a link or a bookmark, that's not Reelhouse. */
+  const parent = $derived<Route>(
+    item?.kind === "episode"
+      ? { name: "show", library: item.library_id, show: item.show_title ?? "Unknown show" }
+      : { name: "item", id },
+  );
+
+  /** Instead of the player in the history, so the browser's Back doesn't reopen it. */
+  function back(e?: Event) {
+    e?.preventDefault();
     saveProgress();
-    if (history.length > 1) history.back();
-    else go({ name: "item", id });
+    go(parent, { replace: true });
   }
 
   /** Remember the chosen tracks for this video (server-side, so any device).
@@ -423,6 +446,8 @@
     }
     if ((e.target as HTMLElement)?.tagName === "INPUT" && (e.target as HTMLInputElement).type !== "range") return;
     poke();
+    // preventDefault on the keys handled here: a focused slider (the seek bar after a click, the volume)
+    // would otherwise also move by its own step and override the skip.
     switch (e.key) {
       case " ":
       case "k":
@@ -430,15 +455,19 @@
         toggle();
         break;
       case "ArrowLeft":
+        e.preventDefault();
         seek(position - SKIP_SECS);
         break;
       case "ArrowRight":
+        e.preventDefault();
         seek(position + SKIP_SECS);
         break;
       case "ArrowUp":
+        e.preventDefault();
         volume = Math.min(1, volume + 0.1);
         break;
       case "ArrowDown":
+        e.preventDefault();
         volume = Math.max(0, volume - 0.1);
         break;
       case "f":
@@ -616,10 +645,16 @@
     onclick={toggle}
     ondblclick={fullscreen}
     onwaiting={() => (buffering = true)}
-    onplaying={() => (buffering = false)}
     oncanplay={() => (buffering = false)}
     onprogress={updateBuffered}
-    ontimeupdate={updateBuffered}
+    ontimeupdate={() => {
+      updateBuffered();
+      settleTarget();
+    }}
+    onplaying={() => {
+      buffering = false;
+      settleTarget();
+    }}
     onemptied={() => (buffered = [])}
     onerror={onError}
     onended={onEnded}
@@ -670,7 +705,7 @@
     <div class="absolute inset-0 grid place-content-center gap-3 bg-black/65 text-center">
       <p>{error}</p>
       {#if errorDetail}<p class="text-sm text-muted">{errorDetail}</p>{/if}
-      <Button onclick={back}>Back</Button>
+      <Button href={href(parent)} onclick={back}>Back</Button>
     </div>
   {/if}
 
@@ -714,7 +749,7 @@
   <div
     class="absolute inset-x-0 top-0 flex items-center gap-4 bg-linear-to-b from-black/80 to-transparent px-6 py-4 transition-opacity duration-250 group-[.controls-hidden]/player:pointer-events-none group-[.controls-hidden]/player:opacity-0"
   >
-    <Button variant="ghost" class="pl-2" onclick={back}>
+    <Button variant="ghost" class="pl-2" href={href(parent)} onclick={back}>
       <Icon name="back" class="size-5" />
       Back
     </Button>
