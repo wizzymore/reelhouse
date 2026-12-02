@@ -198,9 +198,12 @@
   }
 
   /** Whether real time `t` is within the current live stream: buffered, or
-   *  (hls.js) in a segment the server has already written. */
+   *  (hls.js) in a segment the server has already written. Only HLS can move
+   *  within one: a progressive stream is a single ffmpeg pipe without byte
+   *  ranges, so seeking the element makes the browser request it again, and
+   *  it starts over at the old seek point (playback jumps back). */
   function inStream(t: number) {
-    if (!video) return false;
+    if (!video || decision?.mime !== "application/vnd.apple.mpegurl") return false;
     const local = t - offset;
     if (local < 0) return false;
     const r = video.buffered;

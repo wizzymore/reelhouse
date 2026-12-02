@@ -151,6 +151,11 @@ async fn start_session(s: &AppState, id: i64, q: &StreamQuery, sid: &str) -> Api
     tracing::debug!("hls {id}: ffmpeg {}", args.join(" "));
     let mut child = media::command("ffmpeg")
         .args(&args)
+        // ffmpeg puts the fMP4 init segment next to the playlist by looking for
+        // the last `/` in its path. A Windows path has none, so `init.mp4` went
+        // to ffmpeg's working directory, every session's init request was a 404,
+        // and players fell back to progressive streams. Run it in the session dir.
+        .current_dir(&dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
