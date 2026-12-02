@@ -27,7 +27,7 @@
     onclose: () => void;
   } = $props();
 
-  // WebKit (the macOS and Linux apps) counts decoded bytes; Chromium doesn't.
+  // WebKit (the macOS app, Safari) counts decoded bytes; Chromium doesn't.
   type WebKitCounters = { webkitVideoDecodedByteCount?: number; webkitAudioDecodedByteCount?: number };
 
   const READY = ["HAVE_NOTHING", "HAVE_METADATA", "HAVE_CURRENT_DATA", "HAVE_FUTURE_DATA", "HAVE_ENOUGH_DATA"];

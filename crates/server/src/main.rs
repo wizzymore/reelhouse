@@ -100,7 +100,7 @@ enum OnOff {
     Off,
 }
 
-/// Login items (launchd, the Windows Run key, XDG autostart) start programs
+/// Login items (launchd, the Windows Run key) start programs
 /// with a minimal PATH that usually lacks where ffmpeg is installed (e.g.
 /// Homebrew's /opt/homebrew/bin). Add the usual locations so ffmpeg is found
 /// no matter how the server was started.
@@ -128,7 +128,6 @@ fn extend_path_for_ffmpeg() {
         "/usr/local/bin",
         "/opt/local/bin",
         "/usr/bin",
-        "/snap/bin",
     ]
     .into_iter()
     .map(std::path::PathBuf::from)
@@ -443,7 +442,7 @@ fn daemon(opts: ServerOptions) -> Result<()> {
         data_dir: data_dir.clone(),
     };
     if let Err(e) = tray::run(cfg, shutdown.clone(), stopped_rx) {
-        // E.g. a Linux machine without a desktop session: keep serving.
+        // No tray available: keep serving.
         tracing::warn!("no tray icon ({e:#}); running without one");
     }
     // Tray gone: either Quit, or the server already stopped. Wait for it.

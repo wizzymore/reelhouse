@@ -1,5 +1,5 @@
-# Build installable packages of the server and the desktop client for macOS,
-# Windows and Arch Linux.
+# Build installable packages of the server and the desktop client for macOS
+# and Windows.
 #
 # - Manually (Actions tab → Package → Run workflow): packages are attached to
 #   the run as artifacts. Untick the packages you don't need; run from a
@@ -23,16 +23,13 @@
 # cross-compile the arm64 server and the universal app. The image has the
 # Xcode Command Line Tools (codesign, hdiutil, lipo);
 # windows-latest has the MSVC build tools and Git Bash, and Inno Setup is
-# installed with Chocolatey if missing. The Arch packages build in an
-# archlinux container. No `cache: pnpm`: restoring pnpm's store on Windows
+# installed with Chocolatey if missing. No `cache: pnpm`: restoring pnpm's store on Windows
 # fails (Git's tar can't create the store's symlinks).
 #
 # Speed: tests run in ci.yml (on every push to master), not here. ci.yml also
 # saves the build caches these jobs restore (caches saved by a tag build can't
 # be used by the next tag), so keep the rust-cache keys, targets, build
-# commands and CARGO_* environment the same in both files. The Arch job's
-# cache (actions/cache: Cargo's downloads and the packages' build
-# directories) is likewise saved by ci.yml's arch job.
+# commands and CARGO_* environment the same in both files.
 name: Package
 
 on:
@@ -54,10 +51,6 @@ on:
         default: true
       client-windows:
         description: Desktop app for Windows
-        type: boolean
-        default: true
-      arch:
-        description: Arch Linux packages (server and desktop app)
         type: boolean
         default: true
 
@@ -223,66 +216,6 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  arch:
-    name: Arch Linux packages
-    if: github.event_name != 'workflow_dispatch' || inputs.arch
-    runs-on: ubuntu-latest
-    # A clean, current Arch Linux: dependencies the PKGBUILDs forget show up.
-    container: archlinux:latest
-    steps:
-      - name: Install build tools
-        run: |
-          pacman -Syu --noconfirm --needed base-devel git rustup nodejs npm zstd
-          # makepkg refuses to run as root.
-          useradd -m builder
-          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
-          sudo -u builder -H rustup default stable
-          echo "rustc=$(sudo -u builder -H rustc -V | tr ' ' '-')" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v7
-      # Restore only: ci.yml saves this cache (see the header). After the
-      # checkout, which would delete the build directories again.
-      - uses: actions/cache/restore@v6
-        with:
-          path: |
-            /home/builder/.cargo/registry
-            /home/builder/.cargo/git
-            packaging/linux/arch/src/target
-            packaging/linux/arch-client/src/target
-          key: arch-${{ env.rustc }}-${{ hashFiles('Cargo.lock', 'client/src-tauri/Cargo.lock') }}
-          restore-keys: arch-${{ env.rustc }}-
-      - name: Build the server and desktop app packages
-        run: |
-          chown -R builder /home/builder
-          # pnpm's own executable (`npm install -g pnpm` leaves a placeholder
-          # that fails with "Exec format error": its install script doesn't run).
-          version=$(node -p "require('./package.json').packageManager.split('@')[1]")
-          (cd /tmp && npm pack -q "@pnpm/exe.linux-x64@$version" && tar xzf pnpm-exe.linux-x64-*.tgz &&
-            install -m755 package/pnpm /usr/local/bin/pnpm)
-          pnpm --version
-          chown -R builder "$GITHUB_WORKSPACE"
-          mkdir dist
-          for pkg in arch arch-client; do
-            # -s installs the packages' dependencies (ffmpeg, WebKitGTK, …) with pacman.
-            (cd "packaging/linux/$pkg" &&
-              sudo -u builder -H makepkg -s --noconfirm --config "$GITHUB_WORKSPACE/packaging/linux/makepkg-release.conf")
-            mv "packaging/linux/$pkg"/*.pkg.tar.zst dist/
-          done
-          # A pacman repository for these packages: each release carries its
-          # database, so .../releases/latest/download is a repository that
-          # always holds the latest published version (see the README).
-          # repo-add makes reelhouse.db/.files symlinks to the .tar.gz files;
-          # upload them as plain files under the names pacman asks for.
-          repo-add dist/reelhouse.db.tar.gz dist/*.pkg.tar.zst
-          for f in db files; do
-            rm "dist/reelhouse.$f" && mv "dist/reelhouse.$f.tar.gz" "dist/reelhouse.$f"
-          done
-          ls -la dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: arch
-          path: dist/*
-          if-no-files-found: error
-
   release:
     name: Draft release
     # A tag push needs every package: each job named, since a job GitHub
@@ -293,13 +226,12 @@ jobs:
       always() && startsWith(github.ref, 'refs/tags/v') && (
         (github.event_name == 'push' &&
           needs.server-macos.result == 'success' && needs.server-windows.result == 'success' &&
-          needs.client-macos.result == 'success' && needs.client-windows.result == 'success' &&
-          needs.arch.result == 'success') ||
+          needs.client-macos.result == 'success' && needs.client-windows.result == 'success') ||
         (github.event_name == 'workflow_dispatch' &&
           !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') &&
           contains(needs.*.result, 'success'))
       )
-    needs: [server-macos, server-windows, client-macos, client-windows, arch]
+    needs: [server-macos, server-windows, client-macos, client-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -320,8 +252,7 @@ jobs:
                    '*-macos-intel.dmg' '*-macos-intel.tar.gz' '*-macos-intel.app.tar.gz' \
                    '*-windows-x64.zip' '*-windows-x64-setup.exe' \
                    '*-macos-universal.dmg' '*-macos-universal.app.tar.gz' '*-macos-universal.app.tar.gz.sig' \
-                   '*_x64-setup.exe' '*_x64-setup.exe.sig' '*_x64_en-US.msi' '*_x64_en-US.msi.sig' \
-                   'reelhouse-server-*.pkg.tar.zst' 'reelhouse-[0-9]*.pkg.tar.zst' 'reelhouse.db' 'reelhouse.files'; do
+                   '*_x64-setup.exe' '*_x64-setup.exe.sig' '*_x64_en-US.msi' '*_x64_en-US.msi.sig'; do
             compgen -G "$f" > /dev/null || { echo "::error::missing $f"; missing=1; }
           done
           exit $missing

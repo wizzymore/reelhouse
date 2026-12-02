@@ -590,7 +590,7 @@ pub struct OptimizeRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct HwAccelInfo {
-    /// Hardware backend in use: `videotoolbox`, `nvenc`, `qsv`, `vaapi` or `none`.
+    /// Hardware backend in use: `videotoolbox`, `nvenc`, `qsv` or `none`.
     pub selected: String,
     /// Encoders ffmpeg reported *and* that passed a test encode.
     pub working_encoders: Vec<String>,
@@ -642,7 +642,7 @@ pub struct FsListing {
     /// the type when adding a library. `None`: no media found.
     pub suggested_kind: Option<LibraryKind>,
     /// Where browsing can start over: the drives on Windows (`C:\`, `D:\`, …),
-    /// `/` and the mounted disks in `/Volumes` on macOS, `/` on Linux.
+    /// `/` and the mounted disks in `/Volumes` on macOS.
     pub roots: Vec<FsEntry>,
 }
 
@@ -712,8 +712,7 @@ pub struct UpdateStatus {
 pub enum UpdatesOff {
     /// Run from a cargo `target/` folder.
     Development,
-    /// No update packages for this platform (e.g. Linux: updated by its
-    /// package manager).
+    /// No update packages for this platform (e.g. Windows on ARM).
     Platform,
     /// Turned off with REELHOUSE_DISABLE_UPDATES.
     Disabled,

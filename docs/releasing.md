@@ -3,14 +3,12 @@
 ## Making a release
 
 1. Bump the version everywhere: `Cargo.toml` (`[workspace.package]`), `client/src-tauri/Cargo.toml`,
-   `client/src-tauri/tauri.conf.json`, `client/package.json`, `web/package.json`, and `pkgver` in both
-   `packaging/linux/*/PKGBUILD` (with `pkgrel=1`). Refresh the lockfiles: `cargo update -w`, also in
-   `client/src-tauri`.
+   `client/src-tauri/tauri.conf.json`, `client/package.json` and `web/package.json`. Refresh the lockfiles:
+   `cargo update -w`, also in `client/src-tauri`.
 2. Commit as `Release X.Y.Z`, then tag and push: `git tag -a vX.Y.Z -m "Release X.Y.Z" && git push origin vX.Y.Z`.
 3. `.github/workflows/package.yml` builds every package and creates a **draft** GitHub Release. A tag push drafts
    it only when every package job succeeded and every expected file is there.
-4. Publish the draft. That makes it what the apps update to, what releases.eptic.ro offers, and what the Arch
-   repository serves.
+4. Publish the draft. That makes it what the apps update to and what releases.eptic.ro offers.
 
 The workflow can also be run by hand (Actions → **Package → Run workflow**) to get the packages as run
 artifacts, with any of them left out.
@@ -22,18 +20,16 @@ jobs restore (caches saved by a tag build can't be used by the next tag), so kee
 
 ## What a release contains
 
-| File                                                                              | Contents                                                    |
-| --------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `Reelhouse-Server-<v>-macos-arm64.dmg` / `-intel.dmg`                             | Reelhouse Server.app with ffmpeg + ffprobe                  |
-| `Reelhouse-Server-<v>-macos-*.app.tar.gz`                                         | The same app, for self-update                               |
-| `reelhouse-server-<v>-macos-arm64.tar.gz` / `-intel.tar.gz`                       | CLI server, web UI, ffmpeg + ffprobe                        |
-| `reelhouse-server-<v>-windows-x64.zip`                                            | `reelhouse-server.exe` + launcher, web UI, ffmpeg + ffprobe |
-| `Reelhouse-Server-<v>-windows-x64-setup.exe`                                      | Installer with the same contents                            |
-| `Reelhouse_<v>-macos-universal.dmg` (+ `.app.tar.gz`, `.sig`)                     | Desktop app (Apple Silicon + Intel) and its signed update   |
-| `Reelhouse_<v>_x64_en-US.msi`, `Reelhouse_<v>_x64-setup.exe` (+ `.sig`)           | Desktop app installers for Windows and their signatures     |
-| `reelhouse-server-<v>-1-x86_64.pkg.tar.zst`, `reelhouse-<v>-1-x86_64.pkg.tar.zst` | Arch packages (server uses the system's ffmpeg)             |
-| `reelhouse.db`, `reelhouse.files`                                                 | pacman repository database for the Arch packages            |
-| `SHA256SUMS`                                                                      | Checksums, which the server's self-update verifies          |
+| File                                                                    | Contents                                                    |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `Reelhouse-Server-<v>-macos-arm64.dmg` / `-intel.dmg`                   | Reelhouse Server.app with ffmpeg + ffprobe                  |
+| `Reelhouse-Server-<v>-macos-*.app.tar.gz`                               | The same app, for self-update                               |
+| `reelhouse-server-<v>-macos-arm64.tar.gz` / `-intel.tar.gz`             | CLI server, web UI, ffmpeg + ffprobe                        |
+| `reelhouse-server-<v>-windows-x64.zip`                                  | `reelhouse-server.exe` + launcher, web UI, ffmpeg + ffprobe |
+| `Reelhouse-Server-<v>-windows-x64-setup.exe`                            | Installer with the same contents                            |
+| `Reelhouse_<v>-macos-universal.dmg` (+ `.app.tar.gz`, `.sig`)           | Desktop app (Apple Silicon + Intel) and its signed update   |
+| `Reelhouse_<v>_x64_en-US.msi`, `Reelhouse_<v>_x64-setup.exe` (+ `.sig`) | Desktop app installers for Windows and their signatures     |
+| `SHA256SUMS`                                                            | Checksums, which the server's self-update verifies          |
 
 Windows binaries link the C runtime statically (no Visual C++ Redistributable needed); the desktop installer
 sets up WebView2 if missing. The bundled ffmpeg builds are GPL; see `licenses/FFMPEG.md`, shipped in the
@@ -50,8 +46,6 @@ _published_ GitHub release).
   `REELHOUSE_DISABLE_UPDATES=1` turns it off, `REELHOUSE_UPDATE_URL` points it elsewhere.
 - **Desktop app:** Tauri's updater with signed packages. The public key is in `client/src-tauri/tauri.conf.json`;
   CI signs with the `TAURI_SIGNING_PRIVATE_KEY` secret.
-- **Linux:** neither updates itself, since pacman owns the files. `releases/latest/download` always points at the
-  latest published release, so each release's `reelhouse.db` makes it a pacman repository.
 
 ### The updater signing key
 
@@ -109,27 +103,3 @@ keeps the library and settings (`%APPDATA%\reelhouse`).
 `reelhouse-server.exe` is a console program so the CLI works in a terminal. The Start Menu shortcut and the login
 item use `reelhouse-launcher.exe`, which starts it without a terminal window. All ffmpeg/ffprobe processes are
 started with `CREATE_NO_WINDOW` (`media::command`).
-
-### Arch Linux packages
-
-`packaging/linux/` has a `PKGBUILD` for the server and one for the desktop app. They build from this checkout,
-and need Rust (`cargo`) and Node 20+ with pnpm on your `PATH` besides `base-devel` (not declared, since they're
-often installed outside pacman).
-
-```sh
-cd packaging/linux/arch        && makepkg -fsi && reelhouse-server restart   # server: reelhouse-server
-cd packaging/linux/arch-client && makepkg -fsi                               # desktop app: reelhouse
-```
-
-Each builds into its own `src/` folder, so development builds in `target/` aren't touched. To rebuild the same
-version, raise `pkgrel` so pacman treats it as an upgrade (back to 1 when the version changes). A package built
-here is replaced by the repository's once that has a newer version.
-
-| Package            | Installs                                                                                    | Depends on                                                   |
-| ------------------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| `reelhouse-server` | `/usr/lib/reelhouse/` (binary + `web/`), `/usr/bin/reelhouse-server`, app-menu entry, icons | `ffmpeg`                                                     |
-| `reelhouse`        | `/usr/bin/reelhouse`, app-menu entry, icons                                                 | `webkit2gtk-4.1`, `gst-plugins-{base,good,bad}`, `gst-libav` |
-
-`sudo pacman -R reelhouse-server reelhouse` uninstalls; the library and settings (`~/.local/share/reelhouse`) and
-the login item (`~/.config/autostart/reelhouse-server.desktop`, remove it with `reelhouse-server autostart off`
-first) stay.

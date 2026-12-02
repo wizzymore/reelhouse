@@ -13,6 +13,6 @@ export type FsListing = { path: string, parent: string | null, dirs: Array<FsEnt
 suggested_kind: LibraryKind | null, 
 /**
  * Where browsing can start over: the drives on Windows (`C:\`, `D:\`, …),
- * `/` and the mounted disks in `/Volumes` on macOS, `/` on Linux.
+ * `/` and the mounted disks in `/Volumes` on macOS.
  */
 roots: Array<FsEntry>, };

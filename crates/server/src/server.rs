@@ -40,7 +40,7 @@ pub struct ServerOptions {
     #[arg(long, global = true, env = "REELHOUSE_WEB_DIR")]
     pub web_dir: Option<PathBuf>,
 
-    /// Hardware encoding: auto, none, videotoolbox, nvenc, qsv, vaapi.
+    /// Hardware encoding: auto, none, videotoolbox, nvenc, qsv.
     #[arg(long, global = true, env = "REELHOUSE_HWACCEL", default_value = "auto")]
     pub hwaccel: String,
 
@@ -261,7 +261,7 @@ pub async fn serve(
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The token (tray "Quit", `reelhouse-server stop`), Ctrl+C, or SIGTERM
-/// (what `kill`, launchd and systemd send). SIGHUP is ignored, so closing the
+/// (what `kill` and launchd send). SIGHUP is ignored, so closing the
 /// terminal that started the server doesn't stop it.
 async fn shutdown_signal(token: CancellationToken) {
     wait_for_shutdown(&token).await;

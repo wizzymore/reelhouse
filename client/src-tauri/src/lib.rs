@@ -1,5 +1,5 @@
 //! Reelhouse desktop client: the shared web UI in the system webview
-//! (WKWebView, WebView2, WebKitGTK), plus native LAN discovery.
+//! (WKWebView, WebView2), plus native LAN discovery.
 
 use std::time::Duration;
 

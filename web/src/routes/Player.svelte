@@ -16,7 +16,7 @@
   import type { ShowSubtitlePref } from "../api/gen/ShowSubtitlePref";
   import type { SubtitleTrack } from "../api/gen/SubtitleTrack";
   import type { PlaybackDecision } from "../api/gen/PlaybackDecision";
-  import { detectCaps, nativeHls, webKitGtk } from "../caps";
+  import { detectCaps, nativeHls } from "../caps";
   import { displayTitle, duration as fmt, episodeLabel } from "../format";
   import { autoplayNext, creditsStart, FALLBACK_SECS, introRange, nextCountdown } from "../episodes";
   import { itemTitle } from "../meta";
@@ -189,9 +189,8 @@
     t = Math.max(0, Math.min(t, (total || Infinity) - 1));
     if (decision.native_seek) video.currentTime = t;
     // A live stream covers `offset` up to what has been produced: move
-    // within it, keeping what's buffered. Restart only outside it (always on
-    // WebKitGTK, which can't seek within one: see `webKitGtk`).
-    else if (!webKitGtk() && inStream(t)) {
+    // within it, keeping what's buffered. Restart only outside it.
+    else if (inStream(t)) {
       target = t;
       video.currentTime = t - offset;
     } else void setSource(t);
@@ -225,8 +224,8 @@
   }
 
   // Picture in picture: the standard API (Chromium, WebView2, Safari) or
-  // WebKit's presentation mode (WKWebView in the macOS app). WebKitGTK and
-  // Firefox (which has its own PiP button on videos) offer neither.
+  // WebKit's presentation mode (WKWebView in the macOS app). Firefox (which
+  // has its own PiP button on videos) offers neither.
   type WebKitVideo = HTMLVideoElement & {
     webkitSupportsPresentationMode?: (mode: string) => boolean;
     webkitSetPresentationMode?: (mode: string) => void;

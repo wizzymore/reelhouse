@@ -38,7 +38,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 auto-launch = "0.6"
 open = "5"
-tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.27", default-features = false }
 png = "0.18"
 notify-rust = "4"
 socket2 = { version = "0.6", features = ["all"] }

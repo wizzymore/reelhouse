@@ -10,10 +10,10 @@ audiobooks, and watch them in any browser, in the desktop app, or on your TV.
 
 - **Movies, TV shows, music and audiobooks**, with posters and details from TMDB, MusicBrainz and Open Library
 - **Plays anything:** direct play when the device can, otherwise remuxed or transcoded on the fly (hardware
-  encoding with VideoToolbox, NVENC, QSV or VAAPI); 4K HDR stays 4K HDR, or is tone-mapped on the GPU
+  encoding with VideoToolbox, NVENC or QSV); 4K HDR stays 4K HDR, or is tone-mapped on the GPU
 - **Resume anywhere:** progress, subtitle and audio choices follow you across devices; shows remember your
   subtitles from episode to episode
-- **Desktop app** for macOS, Windows and Linux that finds the server on its own
+- **Desktop app** for macOS and Windows that finds the server on its own
 - **DLNA server**: TVs and consoles see it with nothing to install, and play the original file
 - **Runs quietly** in the menu bar / tray, starts at login, and updates itself
 
@@ -22,28 +22,13 @@ audiobooks, and watch them in any browser, in the desktop app, or on your TV.
 Download the server and (optionally) the desktop app from the
 [latest release](https://github.com/wizzymore/reelhouse/releases/latest).
 
-| Platform   | Server                                                               | Desktop app                           |
-| ---------- | -------------------------------------------------------------------- | ------------------------------------- |
-| macOS      | `Reelhouse-Server-…-macos-arm64.dmg` (Apple Silicon) or `-intel.dmg` | `Reelhouse_…-macos-universal.dmg`     |
-| Windows    | `Reelhouse-Server-…-windows-x64-setup.exe`                           | `Reelhouse_…_x64-setup.exe` or `.msi` |
-| Arch Linux | `reelhouse-server` from the pacman repository (below)                | `reelhouse` from the same repository  |
+| Platform | Server                                                               | Desktop app                           |
+| -------- | -------------------------------------------------------------------- | ------------------------------------- |
+| macOS    | `Reelhouse-Server-…-macos-arm64.dmg` (Apple Silicon) or `-intel.dmg` | `Reelhouse_…-macos-universal.dmg`     |
+| Windows  | `Reelhouse-Server-…-windows-x64-setup.exe`                           | `Reelhouse_…_x64-setup.exe` or `.msi` |
 
 The server packages include ffmpeg. Nothing is code-signed yet: macOS blocks the first open (**System Settings
 → Privacy & Security → Open Anyway**), and Windows SmartScreen needs **More info → Run anyway**.
-
-**Arch Linux:** every release is also a pacman repository. Add it to `/etc/pacman.conf` once:
-
-```ini
-[reelhouse]
-SigLevel = Optional TrustAll
-Server = https://github.com/wizzymore/reelhouse/releases/latest/download
-```
-
-```sh
-sudo pacman -Sy reelhouse-server reelhouse
-```
-
-The packages aren't signed; pacman trusts what it downloads over HTTPS from GitHub.
 
 ## Getting started
 
@@ -69,19 +54,18 @@ The desktop app finds servers on the network by itself and remembers yours even 
 | ------------------------------------ | ------------------------------------------------------------------ |
 | `reelhouse-server`                   | Start in the background (first start also turns on start at login) |
 | `reelhouse-server stop` / `status`   | Stop it / show its URL, login setting and log path                 |
-| `reelhouse-server restart`           | Restart, e.g. after an upgrade on Linux                            |
+| `reelhouse-server restart`           | Restart (stop if running, then start)                              |
 | `reelhouse-server autostart on\|off` | Start at login or not                                              |
 | `reelhouse-server update [--check]`  | Install (or check for) a newer release                             |
-| `reelhouse-server run`               | Run in the terminal, without tray or login item (Docker, systemd)  |
+| `reelhouse-server run`               | Run in the terminal, without tray or login item                    |
 
 Options, also as `REELHOUSE_*` environment variables: `--port`, `--name`, `--data-dir`,
-`--hwaccel auto|none|videotoolbox|nvenc|qsv|vaapi`, `--no-discovery`, `--no-dlna`.
+`--hwaccel auto|none|videotoolbox|nvenc|qsv`, `--no-discovery`, `--no-dlna`.
 
 ## Updates
 
 The server checks once a day and shows **Install Update** in the tray and in Settings; the desktop app offers
-**Install & restart** in Settings. Nothing installs without asking. On Arch Linux, pacman owns the files, so
-`sudo pacman -Syu` upgrades Reelhouse (then `reelhouse-server restart`).
+**Install & restart** in Settings. Nothing installs without asking.
 
 ## Watching on a TV
 

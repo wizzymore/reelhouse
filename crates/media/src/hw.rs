@@ -4,12 +4,9 @@ use std::collections::BTreeSet;
 
 use api_types::HwAccelInfo;
 
-/// VAAPI render node used on Linux.
-pub const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
-
 #[derive(Debug, Clone, Default)]
 pub struct Encoders {
-    /// `videotoolbox`, `nvenc`, `qsv`, `vaapi` or `none`.
+    /// `videotoolbox`, `nvenc`, `qsv` or `none`.
     pub backend: String,
     /// Encoders that passed a test encode (hardware) or are listed (software).
     pub working: BTreeSet<String>,
@@ -33,17 +30,13 @@ pub enum ToneMapper {
 }
 
 /// 10-bit capable hardware encoders worth testing (HDR is kept in AV1).
-const TEN_BIT_CANDIDATES: &[&str] = &["av1_nvenc", "av1_qsv", "av1_vaapi"];
+const TEN_BIT_CANDIDATES: &[&str] = &["av1_nvenc", "av1_qsv"];
 
 /// Hardware encoders in order of preference, per backend.
 const HW_BACKENDS: &[(&str, &[&str])] = &[
     ("videotoolbox", &["h264_videotoolbox", "hevc_videotoolbox"]),
     ("nvenc", &["h264_nvenc", "hevc_nvenc", "av1_nvenc"]),
     ("qsv", &["h264_qsv", "hevc_qsv", "av1_qsv", "vp9_qsv"]),
-    (
-        "vaapi",
-        &["h264_vaapi", "hevc_vaapi", "av1_vaapi", "vp9_vaapi"],
-    ),
 ];
 
 const SOFTWARE: &[&str] = &[
@@ -112,21 +105,9 @@ impl Encoders {
     /// Best encoder for a target codec (`h264`, `av1`, `vp9`), hardware first.
     pub fn video_encoder(&self, codec: &str) -> Option<&str> {
         let prefs: &[&str] = match codec {
-            "h264" => &[
-                "h264_videotoolbox",
-                "h264_nvenc",
-                "h264_qsv",
-                "h264_vaapi",
-                "libx264",
-            ],
-            "av1" => &[
-                "av1_nvenc",
-                "av1_qsv",
-                "av1_vaapi",
-                "libsvtav1",
-                "libaom-av1",
-            ],
-            "vp9" => &["vp9_qsv", "vp9_vaapi", "libvpx-vp9"],
+            "h264" => &["h264_videotoolbox", "h264_nvenc", "h264_qsv", "libx264"],
+            "av1" => &["av1_nvenc", "av1_qsv", "libsvtav1", "libaom-av1"],
+            "vp9" => &["vp9_qsv", "libvpx-vp9"],
             _ => &[],
         };
         prefs.iter().copied().find(|e| self.working.contains(*e))
@@ -145,7 +126,7 @@ impl Encoders {
 }
 
 pub fn is_hw_encoder(enc: &str) -> bool {
-    ["videotoolbox", "nvenc", "qsv", "vaapi"]
+    ["videotoolbox", "nvenc", "qsv"]
         .iter()
         .any(|b| enc.ends_with(b))
 }
@@ -234,15 +215,8 @@ async fn list_encoders() -> BTreeSet<String> {
 async fn test_encode(encoder: &str) -> bool {
     let mut cmd = crate::command("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error"]);
-    if encoder.ends_with("vaapi") {
-        cmd.args(["-vaapi_device", VAAPI_DEVICE]);
-    }
     cmd.args(["-f", "lavfi", "-i", "color=black:s=256x256:d=0.2"]);
-    if encoder.ends_with("vaapi") {
-        cmd.args(["-vf", "format=nv12,hwupload"]);
-    } else {
-        cmd.args(["-pix_fmt", "nv12"]);
-    }
+    cmd.args(["-pix_fmt", "nv12"]);
     cmd.args(["-frames:v", "2", "-c:v", encoder, "-f", "null", "-"]);
     cmd.kill_on_drop(true);
     matches!(
@@ -255,15 +229,8 @@ async fn test_encode(encoder: &str) -> bool {
 async fn test_encode_10bit(encoder: &str) -> bool {
     let mut cmd = crate::command("ffmpeg");
     cmd.args(["-hide_banner", "-loglevel", "error"]);
-    if encoder.ends_with("vaapi") {
-        cmd.args(["-vaapi_device", VAAPI_DEVICE]);
-    }
     cmd.args(["-f", "lavfi", "-i", "color=black:s=256x256:d=0.2"]);
-    if encoder.ends_with("vaapi") {
-        cmd.args(["-vf", "format=p010,hwupload"]);
-    } else {
-        cmd.args(["-pix_fmt", "p010le"]);
-    }
+    cmd.args(["-pix_fmt", "p010le"]);
     cmd.args(["-frames:v", "2", "-c:v", encoder, "-f", "null", "-"]);
     cmd.kill_on_drop(true);
     matches!(

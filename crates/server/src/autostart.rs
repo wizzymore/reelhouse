@@ -1,5 +1,5 @@
 //! Start at login: a LaunchAgent on macOS, a per-user Run registry key on
-//! Windows, an XDG autostart entry on Linux. The login item runs
+//! Windows. The login item runs
 //! `reelhouse-server daemon <options>`, i.e. the background server with its
 //! tray icon.
 

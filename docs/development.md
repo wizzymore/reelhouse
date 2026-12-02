@@ -33,11 +33,9 @@ The UI is identical everywhere. `web/src/platform.ts` is the only place that kno
 ## Requirements
 
 - Rust 1.95+, Node 20+ and pnpm
-- ffmpeg and ffprobe on the server's `PATH` (`brew install ffmpeg`, `apt install ffmpeg`, …). The server always
-  prefers an ffmpeg next to its own binary, which is how the packages ship it.
-- For the desktop app on Linux: the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#linux)
-  (WebKitGTK 4.1 dev packages), and the GStreamer plugins listed under [Video in the desktop
-  app](#video-in-the-desktop-app).
+- ffmpeg and ffprobe on the server's `PATH` (`brew install ffmpeg`, `winget install Gyan.FFmpeg`, …). The server
+  always prefers an ffmpeg next to its own binary, which is how the packages ship it.
+- On Windows, the MSVC C++ build tools (Visual Studio Build Tools, "Desktop development with C++").
 
 ## Server
 
@@ -51,9 +49,8 @@ The server's build script builds the web UI (running `pnpm install` first if nee
 without Node; `--web-dir` serves a UI from another folder.
 
 The background server logs to `reelhouse.log` in its data directory (e.g. `~/Library/Application
-Support/reelhouse`, `~/.local/share/reelhouse`, `%APPDATA%\reelhouse`) and only accepts `stop` from the machine
-itself. The login item points at the binary you started, so start the build you intend to keep. On Linux the tray
-uses StatusNotifierItem over D-Bus; without a desktop session the server runs without one.
+Support/reelhouse`, `%APPDATA%\reelhouse`) and only accepts `stop` from the machine itself. The login item points
+at the binary you started, so start the build you intend to keep.
 
 ### Database
 
@@ -99,14 +96,6 @@ The app is on **Tauri 3 alpha** (chosen earlier for its bundled-Chromium runtime
 | -------- | -------------------------------------- | ----------------------------------------------------------------- |
 | macOS    | WKWebView (system)                     | Yes, hardware decoding, HDR included. Live streams arrive as HLS. |
 | Windows  | WebView2 (system, Chromium-based Edge) | H.264/AAC yes; HEVC if the HEVC Video Extensions are installed    |
-| Linux    | WebKitGTK (system) via GStreamer       | Yes, with the GStreamer plugins below                             |
-
-On Linux the codecs come from GStreamer plugin packages:
-
-- **Debian / Ubuntu:** `gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav`
-- **Arch:** `gst-plugins-good gst-plugins-bad gst-libav` (the `reelhouse` package depends on them)
-- **Fedora:** `gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav`; enable RPM Fusion
-  for H.264/HEVC
 
 Whatever is missing, the player reports it and the server transcodes instead.
 
@@ -118,7 +107,7 @@ The player reports what it can decode (`web/src/caps.ts`), and the server picks 
 1. **Direct play.** The file is served as-is with HTTP range requests and native seeking.
 2. **Remux.** Streams are copied into fragmented MP4 or WebM (e.g. MKV → MP4).
 3. **Audio conversion.** Video is copied and the audio is re-encoded (DTS/TrueHD/AC-3/E-AC-3 → AAC or Opus).
-4. **Transcode.** Video is encoded with hardware when available (VideoToolbox, NVENC, QSV, VAAPI), otherwise
+4. **Transcode.** Video is encoded with hardware when available (VideoToolbox, NVENC, QSV), otherwise
    x264 / libvpx-vp9 / SVT-AV1.
 
 Options 2–4 are live streams that start at the seek point. Players with HLS get them as HLS

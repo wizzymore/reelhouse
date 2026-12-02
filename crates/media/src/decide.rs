@@ -555,14 +555,14 @@ mod tests {
         }
     }
 
-    /// A VAAPI machine (like an AMD GPU): hardware H.264 and AV1, the AV1
+    /// An NVENC machine (an NVIDIA GPU): hardware H.264 and AV1, the AV1
     /// encoder 10-bit capable unless `ten_bit` is false.
-    fn vaapi(ten_bit: bool, tonemap: ToneMapper) -> Encoders {
+    fn nvenc(ten_bit: bool, tonemap: ToneMapper) -> Encoders {
         Encoders {
-            backend: "vaapi".into(),
+            backend: "nvenc".into(),
             working: [
-                "h264_vaapi",
-                "av1_vaapi",
+                "h264_nvenc",
+                "av1_nvenc",
                 "libx264",
                 "libsvtav1",
                 "aac",
@@ -571,7 +571,7 @@ mod tests {
             .map(String::from)
             .into(),
             ten_bit: if ten_bit {
-                ["av1_vaapi".to_string()].into()
+                ["av1_nvenc".to_string()].into()
             } else {
                 Default::default()
             },
@@ -588,7 +588,7 @@ mod tests {
         i
     }
 
-    /// Chrome on Linux without HEVC: plays AV1 (10-bit included).
+    /// Chrome without HEVC: plays AV1 (10-bit included).
     fn chrome_no_hevc() -> ClientCaps {
         let mut c = chrome();
         c.video_codecs.retain(|v| v != "hevc");
@@ -602,7 +602,7 @@ mod tests {
             &chrome_no_hevc(),
             None,
             false,
-            &vaapi(true, ToneMapper::Gpu),
+            &nvenc(true, ToneMapper::Gpu),
         );
         assert_eq!(p.mode, PlaybackMode::Transcode);
         assert_eq!(
@@ -620,7 +620,7 @@ mod tests {
             &chrome_no_hevc(),
             None,
             false,
-            &vaapi(false, ToneMapper::Gpu),
+            &nvenc(false, ToneMapper::Gpu),
         );
         assert_eq!(p.video_codec, "h264");
         assert_eq!(
@@ -636,7 +636,7 @@ mod tests {
             &chrome_no_hevc(),
             None,
             false,
-            &vaapi(false, ToneMapper::Cpu),
+            &nvenc(false, ToneMapper::Cpu),
         );
         assert_eq!(
             (p.hdr, p.scale_height),
@@ -651,7 +651,7 @@ mod tests {
             &chrome_no_hevc(),
             None,
             false,
-            &vaapi(false, ToneMapper::None),
+            &nvenc(false, ToneMapper::None),
         );
         assert_eq!(p.hdr, Hdr::None);
         assert!(p.reason.contains("without tone mapping"), "{}", p.reason);
@@ -665,7 +665,7 @@ mod tests {
             &chrome(),
             None,
             false,
-            &vaapi(true, ToneMapper::Gpu),
+            &nvenc(true, ToneMapper::Gpu),
         );
         assert_eq!((p.mode, p.hdr), (PlaybackMode::AudioTranscode, Hdr::None));
         assert_eq!(p.video, StreamAction::Copy);

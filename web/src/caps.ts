@@ -41,21 +41,18 @@ const TEN_BIT = [
  *  for HLS, but fails on our streams (DEMUXER_ERROR_COULD_NOT_PARSE), so it
  *  goes through hls.js instead. The one place we look at the user agent. */
 export function nativeHls(): boolean {
-  return document.createElement("video").canPlayType("application/vnd.apple.mpegurl") !== "" && !isChromium();
+  return (
+    document.createElement("video").canPlayType("application/vnd.apple.mpegurl") !== "" &&
+    !isChromium()
+  );
 }
 
 /** hls.js can play our fMP4 HLS here (Media Source Extensions). */
 function mseHls(): boolean {
-  const ms = (window as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ?? window.MediaSource;
+  const ms =
+    (window as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource ??
+    window.MediaSource;
   return !!ms?.isTypeSupported?.('video/mp4; codecs="avc1.42E01E,mp4a.40.2"');
-}
-
-/** WebKitGTK (the Linux desktop app, Epiphany). Its GStreamer player can't seek within a Media Source stream:
- *  hls.js fails with mediaSourceRequiresReset, and sometimes the seek deadlocks GStreamer with the page's main
- *  thread, freezing the whole window. Seeks there restart the stream at the new point instead. */
-export function webKitGtk(): boolean {
-  const ua = navigator.userAgent;
-  return /\bLinux\b/.test(ua) && /AppleWebKit/.test(ua) && !/Android/.test(ua) && !isChromium();
 }
 
 function isChromium(): boolean {
@@ -104,7 +101,7 @@ export function detectCaps(): ClientCaps {
     ),
     ten_bit: TEN_BIT.some(supports),
     max_height: maxHeight > 0 ? maxHeight : null,
-    // HLS for live streams: natively (Safari, WKWebView, WebKitGTK; Apple's
+    // HLS for live streams: natively (Safari, WKWebView; Apple's
     // player rejects progressive live streams), else through hls.js (Media
     // Source Extensions), which keeps ~30 s buffered; a progressive stream
     // gets only what the browser decides to read ahead (Chrome: ~2 s).

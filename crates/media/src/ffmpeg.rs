@@ -6,7 +6,7 @@ use std::path::Path;
 use api_types::{MediaInfo, OptimizeProfile};
 
 use crate::decide::{Hdr, Plan, StreamAction};
-use crate::hw::{Encoders, ToneMapper, VAAPI_DEVICE, is_hw_encoder};
+use crate::hw::{Encoders, ToneMapper, is_hw_encoder};
 
 fn s(v: &str) -> String {
     v.to_string()
@@ -25,16 +25,6 @@ fn target_bitrate(height: u32) -> &'static str {
         721..=1080 => "20M",
         1081..=1440 => "30M",
         _ => "45M",
-    }
-}
-
-/// Arguments that must go *before* `-i` for a given encoder.
-fn pre_input_args(video: &StreamAction) -> Vec<String> {
-    match video {
-        StreamAction::Encode { encoder, .. } if encoder.ends_with("vaapi") => {
-            vec![s("-vaapi_device"), s(VAAPI_DEVICE)]
-        }
-        _ => vec![],
     }
 }
 
@@ -95,10 +85,9 @@ impl VideoOut<'_> {
 fn video_encode_args(encoder: &str, out: &VideoOut) -> Vec<String> {
     let mut a = Vec::new();
     let hw = is_hw_encoder(encoder);
-    let vaapi = encoder.ends_with("vaapi");
 
     // Filters: downscale and HDR handling, then a pixel format the encoder
-    // accepts (uploaded to the GPU for VAAPI).
+    // accepts.
     let mut vf = Vec::new();
     let sdr_format = if hw { "nv12" } else { "yuv420p" };
     match out.hdr {
@@ -119,9 +108,7 @@ fn video_encode_args(encoder: &str, out: &VideoOut) -> Vec<String> {
             if let Some(h) = out.scale {
                 vf.push(format!("scale=-2:{h}"));
             }
-            vf.push(s(if vaapi {
-                "format=p010"
-            } else if hw {
+            vf.push(s(if hw {
                 "format=p010le"
             } else {
                 "format=yuv420p10le"
@@ -131,13 +118,10 @@ fn video_encode_args(encoder: &str, out: &VideoOut) -> Vec<String> {
             if let Some(h) = out.scale {
                 vf.push(format!("scale=-2:{h}"));
             }
-            if vaapi || hw || out.ten_bit_src || encoder == "libx264" {
+            if hw || out.ten_bit_src || encoder == "libx264" {
                 vf.push(format!("format={sdr_format}"));
             }
         }
-    }
-    if vaapi {
-        vf.push(s("hwupload"));
     }
     if !vf.is_empty() {
         a.extend([s("-vf"), vf.join(",")]);
@@ -178,7 +162,6 @@ fn video_encode_args(encoder: &str, out: &VideoOut) -> Vec<String> {
         ]),
         e if e.ends_with("videotoolbox") => a.extend([s("-b:v"), s(br), s("-allow_sw"), s("1")]),
         e if e.ends_with("qsv") => a.extend([s("-global_quality"), s("21"), s("-b:v"), s(br)]),
-        e if e.ends_with("vaapi") => a.extend([s("-b:v"), s(br)]),
         _ => {}
     }
     // Colour tags: hardware encoders don't always carry them over, and a
@@ -279,7 +262,6 @@ pub fn stream_args(
         Some(k) if copy_seek => k,
         _ => start,
     };
-    a.extend(pre_input_args(&plan.video));
     if hls {
         // Segments go to disk instead of a socket, so nothing slows ffmpeg
         // down: cap it at 2x realtime after a 30 s head start, so a stopped
@@ -637,7 +619,6 @@ pub fn optimize_args(
     let mut a = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         .map(s)
         .to_vec();
-    a.extend(pre_input_args(&video_action));
     a.extend([s("-i"), path_arg(input)]);
     a.extend(["-map", "0:v:0", "-map", "0:a?", "-sn", "-dn"].map(s));
     match &video_action {
@@ -899,10 +880,10 @@ mod tests {
     #[test]
     fn kept_hdr_is_10_bit_with_hdr10_tags() {
         let a = live(
-            &encode_plan("av1", "av1_vaapi", None, Hdr::Keep),
+            &encode_plan("av1", "av1_nvenc", None, Hdr::Keep),
             &hdr_info(),
         );
-        assert!(a.contains("-vf format=p010,hwupload"), "{a}");
+        assert!(a.contains("-vf format=p010le -c:v av1_nvenc"), "{a}");
         assert!(
             a.contains("-color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc"),
             "{a}"
@@ -924,7 +905,7 @@ mod tests {
     fn gpu_tone_mapping_scales_in_libplacebo_and_tags_sdr() {
         let plan = encode_plan(
             "h264",
-            "h264_vaapi",
+            "h264_nvenc",
             Some(1080),
             Hdr::ToneMap(ToneMapper::Gpu),
         );
@@ -933,7 +914,7 @@ mod tests {
             a.contains("-vf libplacebo=w=1920:h=1080:tonemapping=bt.2390:"),
             "{a}"
         );
-        assert!(a.contains("format=nv12,hwupload "), "{a}");
+        assert!(a.contains("format=nv12 -c:v h264_nvenc"), "{a}");
         assert!(!a.contains("scale=-2"), "{a}");
         assert!(
             a.contains("-color_primaries bt709 -color_trc bt709 -colorspace bt709"),

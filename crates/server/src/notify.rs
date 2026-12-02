@@ -4,7 +4,6 @@
 //!   without an installer-made shortcut registers one under
 //!   `HKCU\Software\Classes\AppUserModelId`, with the name and icon toasts show.
 //! - macOS: Notification Center, as the app bundle when running from one.
-//! - Linux: the desktop's notification service (D-Bus).
 
 use std::path::Path;
 

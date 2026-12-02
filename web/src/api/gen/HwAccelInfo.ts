@@ -2,7 +2,7 @@
 
 export type HwAccelInfo = { 
 /**
- * Hardware backend in use: `videotoolbox`, `nvenc`, `qsv`, `vaapi` or `none`.
+ * Hardware backend in use: `videotoolbox`, `nvenc`, `qsv` or `none`.
  */
 selected: string, 
 /**

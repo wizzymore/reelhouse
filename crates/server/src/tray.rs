@@ -1,9 +1,6 @@
 //! Menu bar / system tray icon for the background server.
 //!
-//! - macOS / Windows: tray-icon on a `tao` event loop on the main thread (no
-//!   Dock icon on macOS).
-//! - Linux: tray-icon's KSNI backend (StatusNotifierItem over D-Bus): no GTK,
-//!   no event loop.
+//! tray-icon on a `tao` event loop on the main thread (no Dock icon on macOS).
 //!
 //! The server runs on its own thread; when it stops for any reason it sends
 //! on `server_stopped`, and the tray then exits too.
@@ -31,11 +28,9 @@ pub struct TrayConfig {
 
 /// How often the tray re-reads the update state: often while an update
 /// installs (its progress is shown), rarely otherwise.
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 const REFRESH: Duration = Duration::from_secs(2);
 const REFRESH_INSTALLING: Duration = Duration::from_millis(500);
 
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn refresh_interval() -> Duration {
     if crate::update::status().installing {
         REFRESH_INSTALLING
@@ -219,9 +214,7 @@ impl Tray {
 
 /// Show the tray until Quit is chosen or the server stops (a message on
 /// `server_stopped`). Must be called on the main thread. Returns an error if
-/// no tray is available (e.g. a Linux server without a desktop session); the
-/// caller then runs without one.
-#[cfg(any(target_os = "macos", windows))]
+/// no tray is available; the caller then runs without one.
 pub fn run(
     cfg: TrayConfig,
     shutdown: CancellationToken,
@@ -301,24 +294,6 @@ pub fn run(
     }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-pub fn run(
-    cfg: TrayConfig,
-    shutdown: CancellationToken,
-    server_stopped: Receiver<()>,
-) -> Result<()> {
-    let tray = Tray::build(cfg)?;
-    while server_stopped.try_recv().is_err() {
-        tray.refresh();
-        if let Ok(ev) = MenuEvent::receiver().recv_timeout(REFRESH_INSTALLING)
-            && !tray.handle(&ev, &shutdown)
-        {
-            break;
-        }
-    }
-    Ok(())
-}
-
 /// Full-colour tray icons by pixel size, smallest first: the app icon
 /// (client/app-icon.png) rendered by scripts/tray-icons.py. Run that script
 /// again after changing the app icon.
@@ -383,14 +358,6 @@ fn icon() -> Result<Icon> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
     let want = u32::try_from(unsafe { GetSystemMetrics(SM_CXSMICON) }).unwrap_or(16);
     let (rgba, w, h) = decode(pick(want))?;
-    Ok(Icon::from_rgba(rgba, w, h)?)
-}
-
-/// Linux (StatusNotifierItem): the panel scales the icon to fit, so send the
-/// largest.
-#[cfg(not(any(target_os = "macos", windows)))]
-fn icon() -> Result<Icon> {
-    let (rgba, w, h) = decode(COLOUR[COLOUR.len() - 1].1)?;
     Ok(Icon::from_rgba(rgba, w, h)?)
 }
 

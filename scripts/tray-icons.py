@@ -9,9 +9,8 @@ client/src-tauri/icons/tray/:
 
 - tray-<N>.png: full colour, cropped to the icon's edges (tray icons have no
   room for the app icon's margin). N covers the Windows small-icon size at
-  100-300% display scaling (16 = 100%, 20 = 125%, 24 = 150%, ... 48 = 300%);
-  the largest is also the Linux (StatusNotifierItem) icon, which the panel
-  scales to fit.
+  100-300% display scaling (16 = 100%, 20 = 125%, 24 = 150%, ... 48 = 300%),
+  and 64 for anything larger.
 - tray-template@2x.png: macOS menu bar template, 32x32 pixels drawn at 16x16
   points. Black with the play triangle cut out; macOS tints it to match the
   menu bar.

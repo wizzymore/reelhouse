@@ -283,9 +283,7 @@ fn fs_roots() -> Vec<FsEntry> {
             name: "/".into(),
             path: "/".into(),
         }];
-        if cfg!(target_os = "macos")
-            && let Ok(entries) = std::fs::read_dir("/Volumes")
-        {
+        if let Ok(entries) = std::fs::read_dir("/Volumes") {
             let mut volumes: Vec<FsEntry> = entries
                 .filter_map(Result::ok)
                 // The startup disk appears here as a link to `/`.
