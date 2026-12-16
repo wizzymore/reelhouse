@@ -112,8 +112,12 @@ pub fn enqueue_optimize(state: &AppState, item_id: i64, profile: OptimizeProfile
     Ok(job)
 }
 
-/// Start the dispatcher. Scans run in parallel with optimize jobs; optimize
-/// jobs run one at a time (they saturate the CPU/GPU on their own).
+/// Start the dispatcher. Scans run in parallel with optimize jobs. Optimize
+/// jobs run one at a time (they saturate the CPU/GPU on their own), and so do
+/// the file passes of scans: each probes several files at once and makes
+/// thumbnails, so scanning every library at startup ran a dozen or more
+/// ffmpeg/ffprobe processes together. The online lookup that follows a
+/// scan's file pass doesn't hold the slot.
 pub fn start(state: AppState) {
     let mut rx = state
         .jobs
@@ -123,13 +127,15 @@ pub fn start(state: AppState) {
         .take()
         .expect("jobs started twice");
     let optimize_slots = Arc::new(Semaphore::new(1));
+    let scan_slots = Arc::new(Semaphore::new(1));
     tokio::spawn(async move {
         while let Some(task) = rx.recv().await {
             let state = state.clone();
             match task {
                 Task::Scan { job_id, library_id } => {
+                    let slots = scan_slots.clone();
                     tokio::spawn(async move {
-                        run_scan(&state, job_id, library_id).await;
+                        run_scan(&state, &slots, job_id, library_id).await;
                         state.jobs.scanning.lock().unwrap().remove(&library_id);
                         state.jobs.cancels.lock().unwrap().remove(&job_id);
                     });
@@ -153,7 +159,11 @@ pub fn start(state: AppState) {
     });
 }
 
-async fn run_scan(state: &AppState, job_id: i64, library_id: i64) {
+async fn run_scan(state: &AppState, slots: &Semaphore, job_id: i64, library_id: i64) {
+    // Stays queued while another library's files are being scanned.
+    let Ok(permit) = slots.acquire().await else {
+        return;
+    };
     let Ok(Some(lib)) = state.db.library(library_id) else {
         publish(
             state,
@@ -178,7 +188,9 @@ async fn run_scan(state: &AppState, job_id: i64, library_id: i64) {
             );
         }
     };
-    match library::scan_library(&state.db, &lib, &state.thumbs_dir, progress).await {
+    let scanned = library::scan_library(&state.db, &lib, &state.thumbs_dir, progress).await;
+    drop(permit);
+    match scanned {
         Ok(r) => {
             let mut msg = format!(
                 "{} new/updated, {} removed, {} unchanged, {} failed",

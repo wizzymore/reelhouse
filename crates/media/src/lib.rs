@@ -12,19 +12,37 @@ pub use hw::{Encoders, ThumbnailSupport, ToneMapper, thumbnail_support};
 pub use probe::{AudioTags, probe, probe_with_tags};
 
 /// A command for a helper program (ffmpeg, ffprobe, tar, …). Always use this
-/// instead of `Command::new` for helpers: on Windows it sets
-/// `CREATE_NO_WINDOW`. The background server has no console, so without the
-/// flag Windows opens a new terminal window for every console program it
-/// starts.
+/// instead of `Command::new` for helpers. Its stdin is empty, so a helper
+/// sharing a terminal never reads what is typed there.
+///
+/// On Windows helpers are console programs. They share the server's console:
+/// the hidden one the background server is started with, or the terminal of
+/// `reelhouse-server run`. Only a process with no console at all sets
+/// `CREATE_NO_WINDOW`, since Windows would otherwise open a terminal window
+/// for every helper. The flag isn't set otherwise because it gives each
+/// helper a hidden console of its own, i.e. one more conhost.exe per ffmpeg.
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
-    #[allow(unused_mut)]
     let mut cmd = tokio::process::Command::new(program);
+    cmd.stdin(std::process::Stdio::null());
     #[cfg(windows)]
-    {
+    if !has_console() {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// Whether this process is attached to a console (shown or not).
+#[cfg(windows)]
+fn has_console() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        /// 0 when the process has no console.
+        fn GetConsoleCP() -> u32;
+    }
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    // SAFETY: no arguments; only reads the process's console state.
+    *HAS.get_or_init(|| unsafe { GetConsoleCP() } != 0)
 }
 
 /// File extensions the scanner treats as video.
